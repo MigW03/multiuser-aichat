@@ -438,7 +438,8 @@ h1, h2, h3, p { margin: 0; }
 .header-people { display: inline-flex; margin-right: 4px; }
 .header-people .avatar + .avatar { margin-left: -6px; }
 
-.messages { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 16px 8px; }
+.messages { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; padding: 20px 16px 8px; }
+.load-earlier { display: flex; justify-content: center; padding: 0 0 14px; }
 .messages-col { display: flex; flex-direction: column; gap: 14px; max-width: var(--message-column); margin: 0 auto; min-height: 100%; }
 .day-divider, .unread-divider { display: flex; align-items: center; gap: 12px; color: var(--muted-fg); font: var(--text-small); font-weight: 600; }
 .day-divider::before, .day-divider::after, .unread-divider::before, .unread-divider::after { content: ""; flex: 1; height: 1px; background: var(--border); }

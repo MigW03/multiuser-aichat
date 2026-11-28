@@ -439,6 +439,15 @@ h1, h2, h3, p { margin: 0; }
 .header-people .avatar + .avatar { margin-left: -6px; }
 
 .messages { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; padding: 20px 16px 8px; }
+.history-faded { opacity: 0.55; transition: opacity 0.15s; }
+.history-faded:hover, .history-faded:focus-within { opacity: 0.9; }
+.compact-card { border: 1px solid var(--border); border-radius: 12px; padding: 8px 10px; background: var(--card, transparent); }
+.compact-card.working { display: flex; align-items: center; gap: 10px; border-style: dashed; }
+.compact-card.history { opacity: 0.6; border-color: transparent; background: var(--muted); }
+.compact-head { display: flex; align-items: center; gap: 8px; }
+.compact-body { padding: 8px 2px 2px; }
+.compact-body p { margin: 8px 0 0; }
+.cut-line { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; padding: 6px 0; border-top: 1px dashed var(--border); color: var(--muted-fg); font: var(--text-small); }
 .load-earlier { display: flex; justify-content: center; padding: 0 0 14px; }
 .messages-col { display: flex; flex-direction: column; gap: 14px; max-width: var(--message-column); margin: 0 auto; min-height: 100%; }
 .day-divider, .unread-divider { display: flex; align-items: center; gap: 12px; color: var(--muted-fg); font: var(--text-small); font-weight: 600; }

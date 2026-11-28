@@ -1,5 +1,5 @@
 import { lastEditableOf, DEFAULT_CHAT_TITLE, DEFAULT_REASONING, IMAGE_ONLY_TEXT, isSmartModel, LIMITS, NOTE_LIMITS, canManagePeople, modelName, type ChatMessage, type ChatSummary, type Person, type ProjectSummary, type Reasoning, type ModelChoice } from "@mc/shared";
-import { ChevronLeft, Link2, Monitor, MoreHorizontal, PanelLeftOpen, Pencil, Pin, PinOff, Shapes, Sparkles, Trash2, UserPlus, Users } from "lucide-react";
+import { ChevronLeft, FoldVertical, Link2, Monitor, MoreHorizontal, PanelLeftOpen, Pencil, Pin, PinOff, Shapes, Sparkles, Trash2, UserPlus, Users } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api.ts";
 import { fetchChatPeople, notifyChanged, useApp, useLive } from "../data.tsx";
@@ -108,10 +108,10 @@ export function ChatView({ chat, project, projects, projectPeople, projectOnline
   const isMain = chat.is_main;
   const canDelete = !isMain && (chat.created_by === me.id || manage);
   const hasKey = (keys?.length ?? 0) > 0;
-  const hasUnread = room.readSeq !== undefined && room.readSeq !== null && room.messages.some((m) => m.seq > room.readSeq! && m.seq !== OPTIMISTIC_SEQ && m.author_id !== me.id && m.status !== "pending" && m.kind !== "summary_request");
+  const hasUnread = room.readSeq !== undefined && room.readSeq !== null && room.messages.some((m) => m.seq > room.readSeq! && m.seq !== OPTIMISTIC_SEQ && m.author_id !== me.id && m.status !== "pending" && m.kind !== "summary_request" && m.kind !== "compact");
   const canStop = room.messages.some((m) => (m.role === "assistant" && m.status === "streaming" && m.for_user_id === me.id) || (m.author_id === me.id && m.status === "processing"));
   const typing = typingText(room.typingIds.map((id) => names.get(id)).filter((n): n is string => !!n));
-  const doneCount = room.messages.filter((m) => m.status === "done" && m.kind !== "summary_request").length;
+  const doneCount = room.messages.filter((m) => m.status === "done" && m.kind !== "summary_request" && m.kind !== "compact").length;
 
   async function send(out: OutgoingMessage, raw = false): Promise<boolean> {
     // In a project, a message about a design starts with its marker (the open design, the layers picked, canvas edits).
@@ -196,6 +196,28 @@ export function ChatView({ chat, project, projects, projectPeople, projectOnline
     if (res.regenerating) toast.push("The AI is writing its reply again", "info");
   }
 
+  /** Folds the older messages into a summary card now, with this person's own key and model. */
+  async function compactNow() {
+    if (!choice) return toast.push("Pick a model first.", "info");
+    if (isSmartModel(choice.model)) return toast.push("Pick a specific model to compact with. Auto can't be used here.", "info");
+    toast.push("Compacting older messages…", "info");
+    try {
+      await api.compactNow(chat.id, { provider: choice.provider, model: choice.model });
+      toast.push("Older messages compacted");
+    } catch (e) {
+      toast.push(e instanceof Error ? e.message : "Could not compact the chat.", "error");
+    }
+  }
+
+  async function undoCompact() {
+    try {
+      await api.undoCompact(chat.id);
+      toast.push("Summary removed. The AI reads the original messages again.");
+    } catch (e) {
+      toast.push(e instanceof Error ? e.message : "Could not undo the compaction.", "error");
+    }
+  }
+
   async function copy(m: ChatMessage) {
     if (m.content === IMAGE_ONLY_TEXT && m.images.length) return toast.push("This message has no text to copy", "info");
     toast.push((await copyText(m.content)) ? "Copied" : "Could not copy", "info");
@@ -248,6 +270,7 @@ export function ChatView({ chat, project, projects, projectPeople, projectOnline
     ...(project
       ? [{ label: "Copy link to chat", icon: <Link2 size={ICON_SM} strokeWidth={STROKE} />, onSelect: () => void copyText(`${shareBaseUrl()}#/p/${project.id}/c/${chat.id}`).then((ok) => toast.push(ok ? "Link copied" : "Could not copy")) }]
       : []),
+    { label: "Compact now", icon: <FoldVertical size={ICON_SM} strokeWidth={STROKE} />, onSelect: () => void compactNow() },
     ...(canDelete ? ["divider" as const, { label: "Delete chat", danger: true, icon: <Trash2 size={ICON_SM} strokeWidth={STROKE} />, onSelect: () => setDialog("delete") }] : []),
   ];
 
@@ -338,6 +361,10 @@ export function ChatView({ chat, project, projects, projectPeople, projectOnline
         onAddKey={openAddKey}
         onUpdateKey={() => openSettings("key")}
         onDraft={draftReply}
+        canUndoCompact={project ? manage : chat.created_by === me.id}
+        onUndoCompact={() => void undoCompact()}
+        onCompactNow={() => void compactNow()}
+        onCopyText={(t) => void copyText(t).then((ok) => toast.push(ok ? "Copied" : "Could not copy", "info"))}
         hasMore={room.hasMore}
         loadingEarlier={room.loadingEarlier}
         onLoadEarlier={() => void room.loadEarlier()}

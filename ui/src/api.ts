@@ -223,6 +223,10 @@ export const api = {
   uploadImage: (chatId: string, id: string, file: Blob) => sendFile<{ id: string }>(`/api/chats/${chatId}/images?${new URLSearchParams({ id })}`, file),
   imageUrls: (chatId: string, ids: string[]) => call<ImageUrlsResponse>("POST", `/api/chats/${chatId}/images/urls`, { ids }),
   summarize: (chatId: string, body: SummarizeRequest & { fromSeq?: number }) => call<{ id: string }>("POST", `/api/chats/${chatId}/summarize`, body),
+  /** Folds the older messages of a chat into a summary card now. */
+  compactNow: (chatId: string, body: { provider: ProviderId; model: string }) => call<{ compacted: number }>("POST", `/api/chats/${chatId}/compact`, body),
+  /** Takes the newest summary card away, so the AI reads the original messages again. */
+  undoCompact: (chatId: string) => call<{ ok: true }>("DELETE", `/api/chats/${chatId}/compact`),
   stop: (chatId: string) => call<{ stopped: boolean }>("POST", `/api/chats/${chatId}/stop`, {}),
   /** Changes the words of a message you wrote. With `regenerate` the AI answers the edited message again. */
   editMessage: (messageId: string, body: EditMessageRequest) => call<EditMessageResponse>("PATCH", `/api/messages/${messageId}`, body),

@@ -10,6 +10,7 @@ import {
   type AiEditState,
   type AiErrorCode,
   type ApprovalDoneEvent,
+  type AiSideChatMode,
   type ApprovalEvent,
   type ChangePreview,
   type MessageKind,
@@ -36,6 +37,7 @@ import { supabaseLinkStore } from "./supabase-links.ts";
 import { vercelLinkStore } from "./vercel-links.ts";
 import { NOTES_LISTED, NOTE_PREVIEW_CHARS, noteInstructions, noteTools, type NoteStore } from "./notes-tools.ts";
 import { mcpRelay } from "./mcp.ts";
+import { sideChatInstructions, sideChatTools, type SideChatStore } from "./side-chats.ts";
 import { activeSkills, pickTyped, skillMenuInstructions, skillTools, typedSkillInstructions } from "./skills.ts";
 import { remoteMcp } from "./mcp-servers.ts";
 import { folderAccess, hub } from "./folders.ts";
@@ -135,6 +137,32 @@ async function compactAfterAnswer(chatId: string, payer: Payer): Promise<void> {
 }
 
 /**
+ * Side chats for one answer in the Project chat. The database function takes the project, the chat and the person from here, never from
+ * the model, checks that the person is in the project and that the mode allows it, enforces the caps behind a lock, and writes the
+ * card in the Project chat and the note the side chat starts with. The side chat's first answer is then queued under the same
+ * person's key and the model that wrote this answer.
+ */
+function sideChatsFor(db: Admin, mainChatId: string, userId: string, sourceMessage: string | null, run: () => { provider: ProviderId | null; model: string; reasoning: Reasoning | null }): SideChatStore {
+  const args = (title: string, brief: string) => {
+    const r = run();
+    return { p_user: userId, p_main: mainChatId, p_source: sourceMessage, p_title: title, p_brief: brief, p_provider: r.provider, p_model: r.model, p_reasoning: r.reasoning };
+  };
+  return {
+    async start(title, brief) {
+      const { data, error } = await db.rpc("app_start_side_chat", args(title, brief));
+      if (error) return { ok: false, code: error.message.trim() };
+      const row = (Array.isArray(data) ? data[0] : data) as { chat_id?: string } | null;
+      if (row?.chat_id) void processChatQueue(row.chat_id).catch((e) => console.error(`[run] chat ${row.chat_id}:`, e));
+      return { ok: true, ...(row?.chat_id ? { chatId: row.chat_id } : {}) };
+    },
+    async propose(title, brief) {
+      const { error } = await db.rpc("app_propose_side_chat", args(title, brief));
+      return error ? { ok: false, code: error.message.trim() } : { ok: true };
+    },
+  };
+}
+
+/**
  * The project's notes as one asker may use them. Each call re-checks that the asker is in the project, and only notes of
  * this chat's project are reachable, whatever id the model passes. Writes go through the same database functions the
  * Notes panel uses, so the same rules apply (sizes, the 200-note cap, who may edit).
@@ -219,7 +247,8 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
   const first = pending[0]!;
   const authorId = first.author_id;
   const summary = first.kind === "summary_request";
-  const batch = summary ? [first] : pending.filter((m) => m.author_id === authorId && m.kind === "message");
+  // A side chat's opening note starts a run like a message does (the note is the app's, the key and model are the person's).
+  const batch = summary ? [first] : pending.filter((m) => m.author_id === authorId && (m.kind === "message" || m.kind === "side_chat"));
   const batchIds = batch.map((m) => m.id);
   const choice = batch.at(-1)!; // their most recent model pick
   const provider: ProviderId | null = isProvider(choice.provider) ? choice.provider : null;
@@ -312,6 +341,9 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
     const mcpUsed = new Set<string>();
     /** The AI can add a note in a project chat; notes are the asker's own, and shared with the project. */
     let noting: ToolSet | null = null;
+    /** The Project chat only: the AI's tool for opening a side chat (and the project's mode). */
+    let sideChatting: ToolSet | null = null;
+    let sideChatMode: Exclude<AiSideChatMode, "off"> | null = null;
     /** The project's designs, in any project chat (they belong to the project, not to a folder). */
     let designing: ReturnType<typeof designTools> | null = null;
     /** Files the AI brings in from download links and tool results (project chats, with storage on). */
@@ -354,7 +386,7 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
         .from("messages")
         .select(ROW_COLUMNS)
         .eq("chat_id", chatId)
-        .in("kind", ["message", "summary"])
+        .in("kind", ["message", "summary", "side_chat"])
         .in("status", ["done", "processing"])
         .order("seq", { ascending: false })
         .limit(HISTORY_LIMIT);
@@ -376,12 +408,12 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
       if (card) messages = withSummaryBlock(messages, card.content);
 
       // A project chat can read the project's shared folder, if one is shared. The check is the asker's own membership.
-      const { data: chatRow } = await db.from("chats").select("project_id").eq("id", chatId).maybeSingle();
+      const { data: chatRow } = await db.from("chats").select("project_id, is_main").eq("id", chatId).maybeSingle();
       const projectId = (chatRow?.project_id as string | null | undefined) ?? null;
       // The asker's own skills (and the project's, in a project chat). Read for each answer, so a switched-off skill stops at once.
       const skills = await activeSkills(db, authorId, projectId);
       if (skills.length) {
-        const typed = pickTyped(mine.map((r) => r.content).join("\n"), skills);
+        const typed = pickTyped(mine.filter((r) => r.kind === "message").map((r) => r.content).join("\n"), skills);
         for (const t of typed) {
           typedNames.add(t.name);
           skillsUsed.add(t.name);
@@ -393,12 +425,21 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
       }
       if (projectId) {
         noting = noteTools(notesFor(db, chatId, projectId, authorId));
+        // In the Project chat only, and never in a side chat: the AI may open a side chat, or offer one, as the project allows.
+        if (chatRow?.is_main === true) {
+          const { data: proj } = await db.from("projects").select("ai_side_chats").eq("id", projectId).maybeSingle();
+          const mode = (proj?.ai_side_chats as AiSideChatMode | undefined) ?? "auto";
+          if (mode !== "off") {
+            sideChatting = sideChatTools(sideChatsFor(db, chatId, authorId, batchIds[batchIds.length - 1] ?? null, () => ({ provider, model: runModel, reasoning: smart ? null : reasoning })), mode);
+            sideChatMode = mode;
+          }
+        }
         // Designs are saved without approval (the server accepts only inert HTML in them). Drafting one takes several
         // steps, so these runs get the longer lock too.
         designsOff = !storageOn();
         if (!designsOff) {
           // Addresses people pasted in this chat may be opened by the AI; so may the ones a tool hands it during the answer.
-          attachBook.addText(rows.filter((r) => r.role !== "assistant").map((r) => r.content).join("\n"));
+          attachBook.addText(rows.filter((r) => r.role !== "assistant" && r.kind !== "side_chat").map((r) => r.content).join("\n"));
           attaching = attachmentTools(createAttachments(), { userId: authorId, projectId }, attachBook, attachUse);
           designs.projectId = projectId;
           designing = designTools(projectDesigns, { userId: authorId, projectId }, use, {
@@ -488,11 +529,11 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
           streamError = error;
         },
         model,
-        instructions: `${instructions}${folder ? `\n\n${folderInstructions(folderName, withTools, folder.caps.edit, folder.caps.git, folder.caps.exec, folder.editState)}` : ""}${projectRules ? `\n\n${projectRules}` : ""}${typedSkills ? `\n\n${typedSkills}` : ""}${withTools && skilling ? `\n\n${skillMenu}` : ""}${withTools && designing ? `\n\n${designInstructions()}` : ""}${withTools && attaching ? `\n\n${attachmentInstructions()}` : ""}${designsOff ? `\n\n${designsOffInstructions()}` : ""}${withTools && connected ? `\n\n${mcpInstructions(connected.state, asker)}` : ""}${withTools && noting ? `\n\n${noteInstructions}` : ""}${withTools && panelling ? `\n\n${panelInstructions(asker, panelLinks)}` : ""}${panelsOff ? `\n\n${panelsOffInstructions(asker)}` : ""}`,
+        instructions: `${instructions}${folder ? `\n\n${folderInstructions(folderName, withTools, folder.caps.edit, folder.caps.git, folder.caps.exec, folder.editState)}` : ""}${projectRules ? `\n\n${projectRules}` : ""}${typedSkills ? `\n\n${typedSkills}` : ""}${withTools && skilling ? `\n\n${skillMenu}` : ""}${withTools && designing ? `\n\n${designInstructions()}` : ""}${withTools && attaching ? `\n\n${attachmentInstructions()}` : ""}${designsOff ? `\n\n${designsOffInstructions()}` : ""}${withTools && connected ? `\n\n${mcpInstructions(connected.state, asker)}` : ""}${withTools && noting ? `\n\n${noteInstructions}` : ""}${withTools && sideChatting && sideChatMode ? `\n\n${sideChatInstructions(sideChatMode)}` : ""}${withTools && panelling ? `\n\n${panelInstructions(asker, panelLinks)}` : ""}${panelsOff ? `\n\n${panelsOffInstructions(asker)}` : ""}`,
         messages,
         ...thinking,
         ...(Object.keys(providerOptions).length ? { providerOptions } : {}),
-        ...(withTools && (folder || connected || noting || designing || panelling || skilling || attaching) ? { tools: { ...connected?.tools, ...folder?.tools, ...designing, ...attaching?.tools, ...noting, ...panelling, ...skilling }, stopWhen: stepCountIs(FOLDER_MAX_STEPS_EDIT) } : {}),
+        ...(withTools && (folder || connected || noting || designing || panelling || skilling || attaching || sideChatting) ? { tools: { ...connected?.tools, ...folder?.tools, ...designing, ...attaching?.tools, ...noting, ...sideChatting, ...panelling, ...skilling }, stopWhen: stepCountIs(FOLDER_MAX_STEPS_EDIT) } : {}),
         abortSignal: controller.signal,
         timeout: { totalMs: (runSeconds - 30) * 1000 },
       });
@@ -519,7 +560,7 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
     let streamError = await attempt(true);
     // Some connections refuse tools (a model without tool support, or a ChatGPT plan backend that changed). Rather than
     // fail the answer, answer once more without the folder, and say why.
-    if (streamError && (folder || connected || noting || designing || panelling || skilling) && !text && !controller.signal.aborted && APICallError.isInstance(streamError) && [400, 404, 422].includes(streamError.statusCode ?? 0)) {
+    if (streamError && (folder || connected || noting || designing || panelling || skilling || sideChatting) && !text && !controller.signal.aborted && APICallError.isInstance(streamError) && [400, 404, 422].includes(streamError.statusCode ?? 0)) {
       console.error(`[run] chat ${chatId}: tools refused, answering without the shared folder and connected tools (${streamError.statusCode})`);
       streamError = await attempt(false);
       if (!streamError) {

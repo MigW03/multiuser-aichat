@@ -22,7 +22,7 @@ import type { Admin } from "./supabase.ts";
 // older messages are folded into one summary card (a message of kind "compact"). The card is rolling: the next one starts
 // from the previous one's text. Nothing here may block the chat: a failure writes nothing and the next answer tries again.
 
-const KINDS = ["message", "summary"];
+const KINDS = ["message", "summary", "side_chat", "report"];
 const ROW_COLUMNS = "id, role, author_id, kind, content, mentions, reply_to, skip_reason, meta, created_at, seq, images";
 /** How long the chat stays locked for one compaction. */
 export const COMPACT_LOCK_SECONDS = 300;

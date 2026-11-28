@@ -1,7 +1,8 @@
-import type { AllowedCommand, FolderAuto, ProjectSummary } from "@mc/shared";
+import { AI_SIDE_CHAT_LABELS, AI_SIDE_CHAT_MODES, canManagePeople, type AiSideChatMode, type AllowedCommand, type FolderAuto, type ProjectSummary } from "@mc/shared";
 import { ArrowLeft, PanelLeftOpen } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { api } from "../api.ts";
+import { fetchAiSideChatMode, notifyChanged, useLive } from "../data.tsx";
 import { folderBridge, useAllowedCommands, useLocalFolder } from "../lib/folder.ts";
 import { closeProjectSettings } from "../lib/router.ts";
 import { PANEL_SHORTCUT } from "../lib/shortcuts.ts";
@@ -434,6 +435,47 @@ function VercelSetting({ project }: { project: ProjectSummary }) {
   );
 }
 
+/** Whether the AI in the Project chat opens side chats by itself, offers them first, or never does. Host and admins choose. */
+function AiSideChatsSetting({ project }: { project: ProjectSummary }) {
+  const mode = useLive(() => fetchAiSideChatMode(project.id), [project.id]);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const can = canManagePeople(project.my_role);
+  const current: AiSideChatMode = mode.data ?? "auto";
+
+  async function pick(next: AiSideChatMode) {
+    if (next === current || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.setAiSideChats(project.id, next);
+      notifyChanged();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not change this.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="setting-row auto-setting">
+      <div className="grow">
+        <div className="strong">AI side chats</div>
+        <div className="segmented" role="radiogroup" aria-label="AI side chats">
+          {AI_SIDE_CHAT_MODES.map((m) => (
+            <button key={m} type="button" role="radio" aria-checked={current === m} disabled={!can || busy || mode.data === undefined} className={`seg ${current === m ? "on" : ""}`} onClick={() => void pick(m)}>
+              {AI_SIDE_CHAT_LABELS[m].label}
+            </button>
+          ))}
+        </div>
+        <p className="small muted">{AI_SIDE_CHAT_LABELS[current].help}</p>
+        {!can && <p className="small muted">Only the host and admins can change this.</p>}
+        {(error || mode.error) && <ErrorLine>{error ?? mode.error}</ErrorLine>}
+      </div>
+    </div>
+  );
+}
+
 export function ProjectSettings({ project, leftCollapsed, onShowLeft }: { project: ProjectSummary; leftCollapsed: boolean; onShowLeft: () => void }) {
   return (
     <section className="chat-card project-settings" aria-label="Project settings">
@@ -462,6 +504,9 @@ export function ProjectSettings({ project, leftCollapsed, onShowLeft }: { projec
             <CapSetting project={project} which={SWITCHES.exec} />
             <AutoSetting project={project} which="exec" />
             <AlwaysAllowed project={project} />
+          </SettingsSection>
+          <SettingsSection title="AI side chats">
+            <AiSideChatsSetting project={project} />
           </SettingsSection>
           <SettingsSection title="Skills">
             <div className="setting-row skills-section">

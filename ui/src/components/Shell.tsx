@@ -415,6 +415,7 @@ export function Shell({ userId }: { userId: string }) {
         key={chat.id}
         chat={chat}
         project={project}
+        chats={chats.data}
         projects={projects.data}
         projectPeople={members.data as Person[] | undefined}
         projectOnline={online}

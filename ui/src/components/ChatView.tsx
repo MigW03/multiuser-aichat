@@ -16,6 +16,8 @@ import { DeleteChatDialog, RenameDialog, SummarizeDialog } from "./Dialogs.tsx";
 import { EmptyChat } from "./EmptyStates.tsx";
 import { RightPanelToggle } from "./FolderUi.tsx";
 import { MessageList, OPTIMISTIC_SEQ } from "./Messages.tsx";
+import { SIDE_STATUS_LABEL } from "../lib/sideChat.ts";
+import { StatusDot } from "./SideChatCard.tsx";
 import { noteTitleFrom } from "./NotesUi.tsx";
 import { PanelDraftCards } from "./PanelDraftCards.tsx";
 import { usePanelDrafts } from "../lib/panels.ts";
@@ -29,6 +31,8 @@ import { useChatRoom } from "./useChatRoom.ts";
 type Props = {
   chat: ChatSummary;
   project: ProjectSummary | null;
+  /** The project's chats (for the cards that point at side chats). */
+  chats?: ChatSummary[];
   /** The person's projects, for the switcher shown while the left panel is hidden. */
   projects?: ProjectSummary[];
   /** The project's people when this is a project chat. */
@@ -46,7 +50,7 @@ function typingText(names: string[]): string | null {
   return `${names.length} people are typing…`;
 }
 
-export function ChatView({ chat, project, projects, projectPeople, projectOnline, leftCollapsed, onShowLeft }: Props) {
+export function ChatView({ chat, project, chats, projects, projectPeople, projectOnline, leftCollapsed, onShowLeft }: Props) {
   const { me, keys, choice, setChoice, openAddKey, openSettings, openInvite, preview, design } = useApp();
   const thinking = useModelReasoning(choice);
   const toast = useToast();
@@ -108,10 +112,10 @@ export function ChatView({ chat, project, projects, projectPeople, projectOnline
   const isMain = chat.is_main;
   const canDelete = !isMain && (chat.created_by === me.id || manage);
   const hasKey = (keys?.length ?? 0) > 0;
-  const hasUnread = room.readSeq !== undefined && room.readSeq !== null && room.messages.some((m) => m.seq > room.readSeq! && m.seq !== OPTIMISTIC_SEQ && m.author_id !== me.id && m.status !== "pending" && m.kind !== "summary_request" && m.kind !== "compact");
+  const hasUnread = room.readSeq !== undefined && room.readSeq !== null && room.messages.some((m) => m.seq > room.readSeq! && m.seq !== OPTIMISTIC_SEQ && m.author_id !== me.id && m.status !== "pending" && m.kind !== "summary_request" && m.kind !== "compact" && m.kind !== "side_chat");
   const canStop = room.messages.some((m) => (m.role === "assistant" && m.status === "streaming" && m.for_user_id === me.id) || (m.author_id === me.id && m.status === "processing"));
   const typing = typingText(room.typingIds.map((id) => names.get(id)).filter((n): n is string => !!n));
-  const doneCount = room.messages.filter((m) => m.status === "done" && m.kind !== "summary_request" && m.kind !== "compact").length;
+  const doneCount = room.messages.filter((m) => m.status === "done" && m.kind !== "summary_request" && m.kind !== "compact" && m.kind !== "side_chat").length;
 
   async function send(out: OutgoingMessage, raw = false): Promise<boolean> {
     // In a project, a message about a design starts with its marker (the open design, the layers picked, canvas edits).
@@ -295,6 +299,11 @@ export function ChatView({ chat, project, projects, projectPeople, projectOnline
               · {people.length} {people.length === 1 ? "person" : "people"}
             </span>
           )}
+          {chat.parent_chat_id && chat.side_status && (
+            <span className="side-status small muted">
+              <StatusDot status={chat.side_status} /> {SIDE_STATUS_LABEL[chat.side_status]}
+            </span>
+          )}
           {shared && !isMain && (
             <span className="group-chip" title={project ? "Shared with the project" : "Shared chat"}>
               <Users size={ICON_SM} strokeWidth={STROKE} aria-hidden />
@@ -361,6 +370,8 @@ export function ChatView({ chat, project, projects, projectPeople, projectOnline
         onAddKey={openAddKey}
         onUpdateKey={() => openSettings("key")}
         onDraft={draftReply}
+        {...(project ? { projectId: project.id } : {})}
+        {...(chats ? { sideChats: chats } : {})}
         canUndoCompact={project ? manage : chat.created_by === me.id}
         onUndoCompact={() => void undoCompact()}
         onCompactNow={() => void compactNow()}

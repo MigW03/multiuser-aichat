@@ -1,4 +1,4 @@
-import { ASSIGNABLE_ROLES, LIMITS } from "@mc/shared";
+import { AI_SIDE_CHAT_MODES, ASSIGNABLE_ROLES, LIMITS } from "@mc/shared";
 import { Hono } from "hono";
 import { z } from "zod";
 import { rateLimit, type AuthVars } from "../auth.ts";
@@ -36,6 +36,14 @@ projects.patch("/:id", async (c) => {
   const parsed = nameBody.safeParse(await c.req.json().catch(() => null));
   if (!uuid.safeParse(c.req.param("id")).success || !parsed.success) return c.json({ error: "Invalid request" }, 400);
   const { error } = await admin.rpc("app_rename_project", { p_user: c.get("userId"), p_project: c.req.param("id"), p_name: parsed.data.name });
+  return error ? dbError(c, error) : c.json({ ok: true });
+});
+
+// How the AI in the Project chat may open side chats: automatically, after asking, or never. Host and admins.
+projects.put("/:id/ai-side-chats", async (c) => {
+  const parsed = z.object({ mode: z.enum(AI_SIDE_CHAT_MODES) }).safeParse(await c.req.json().catch(() => null));
+  if (!uuid.safeParse(c.req.param("id")).success || !parsed.success) return c.json({ error: "Invalid request" }, 400);
+  const { error } = await admin.rpc("app_set_ai_side_chats", { p_user: c.get("userId"), p_project: c.req.param("id"), p_mode: parsed.data.mode });
   return error ? dbError(c, error) : c.json({ ok: true });
 });
 

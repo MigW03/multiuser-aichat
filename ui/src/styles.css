@@ -439,6 +439,20 @@ h1, h2, h3, p { margin: 0; }
 .header-people .avatar + .avatar { margin-left: -6px; }
 
 .messages { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; padding: 20px 16px 8px; }
+.side-card { border: 1px solid var(--border); border-radius: 12px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+.side-card.offer, .side-card.note { border-style: dashed; }
+.side-card p { margin: 0; }
+.side-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.side-brief { color: var(--muted-fg); white-space: pre-wrap; overflow-wrap: anywhere; }
+.side-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.side-status { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.status-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; display: inline-block; background: var(--muted-fg); }
+.status-dot.working { background: var(--online); animation: status-pulse 1.4s ease-in-out infinite; }
+.status-dot.reported { background: var(--p); }
+.status-dot.deleted { background: transparent; border: 1px solid var(--muted-fg); }
+@media (prefers-reduced-motion: reduce) { .status-dot.working { animation: none; } }
+@keyframes status-pulse { 50% { opacity: 0.35; } }
+.ai-tag { display: inline-block; margin-right: 4px; padding: 0 5px; border-radius: 5px; background: var(--t12); color: var(--p-text); font-size: 10px; font-weight: 700; line-height: 15px; vertical-align: 1px; }
 .history-faded { opacity: 0.55; transition: opacity 0.15s; }
 .history-faded:hover, .history-faded:focus-within { opacity: 0.9; }
 .compact-card { border: 1px solid var(--border); border-radius: 12px; padding: 8px 10px; background: var(--card, transparent); }

@@ -108,6 +108,24 @@ export const COMPACT_MIN_MESSAGES = 30;
 /** What the AI sends to the model with each answer, newest first: at most this many messages (the card, when there is one, comes first). */
 export const AI_HISTORY_MESSAGES = 60;
 
+/** Whether the AI in the Project chat may open side chats by itself. */
+export const AI_SIDE_CHAT_MODES = ["auto", "ask", "off"] as const;
+export type AiSideChatMode = (typeof AI_SIDE_CHAT_MODES)[number];
+export const AI_SIDE_CHAT_LABELS: Record<AiSideChatMode, { label: string; help: string }> = {
+  auto: { label: "Automatically", help: "The AI opens a side chat when a topic needs its own space, using the key of the person it was talking to." },
+  ask: { label: "Ask first", help: "The AI offers a side chat and the person it was talking to decides." },
+  off: { label: "Off", help: "The AI never opens side chats." },
+};
+/** The limits on side chats the AI opens. The database enforces them. */
+export const SIDE_CHAT_LIMITS = {
+  /** The most side chats the AI opens (or offers) for one person in a rolling hour. */
+  perPersonPerHour: 3,
+  /** The most AI-opened side chats that are busy at once in a project. */
+  workingPerProject: 5,
+  /** What the AI writes as the brief for the side chat. */
+  briefChars: 2000,
+} as const;
+
 /** Pictures attached to a message. The same numbers are enforced by the browser, the server and the storage bucket. */
 export const IMAGE_LIMITS = {
   perMessage: 4,
@@ -137,8 +155,12 @@ export type AssignableRole = (typeof ASSIGNABLE_ROLES)[number];
 export const canManagePeople = (role: Role | null | undefined) => role === "host" || role === "admin";
 
 export type MessageStatus = "pending" | "processing" | "streaming" | "done" | "error";
-/** `compact`: the AI's summary of the older part of a chat (see COMPACT_*). It is not a message people wrote. */
-export type MessageKind = "message" | "summary_request" | "summary" | "compact";
+/**
+ * `compact`: the AI's summary of the older part of a chat (see COMPACT_*). It is not a message people wrote.
+ * `side_chat`: in a Project chat, a card for a side chat the AI opened (or offered to open); in the side chat itself, the note it
+ * starts with. `report`: a card in the Project chat with what a side chat decided and made. None of them is a message people wrote.
+ */
+export type MessageKind = "message" | "summary_request" | "summary" | "compact" | "side_chat" | "report";
 export type SkipReason = "mention" | "no_key";
 export type SummaryScope = "unread" | "day" | "all";
 
@@ -155,6 +177,16 @@ export type MessageMeta = {
   // Rolling: a newer card covers what the card before it covered, so from_seq, count and since run from the start of the chat.
   to_seq?: number;
   until?: string;
+  // side_chat and report: which side chat, and what it was called when the card was written.
+  chat_id?: string;
+  title?: string;
+  /** side_chat: where the card is. `proposed`: the AI offered it and waits for the person it was for. `dismissed`: they said not now.
+   *  `origin`: the first note inside the side chat. Reports and the other cards use working | open | reported. */
+  status?: "proposed" | "dismissed" | "origin" | "working" | "open" | "reported";
+  /** Whose AI key pays for the side chat (the person who was asking when the AI opened it). */
+  paid_by?: string;
+  /** The message in the Project chat that led to the side chat. */
+  source?: string;
   // error answers
   error?: AiErrorCode;
   // a reply to a highlighted part of an answer: the excerpt
@@ -236,6 +268,12 @@ export type ChatSummary = {
   unread_ai: number;
   /** The project's own chat ("Project chat"): everyone and the AI, one per project. It can't be renamed, deleted or pinned. */
   is_main: boolean;
+  /** A side chat the AI opened from the Project chat: the Project chat it came from (otherwise null). */
+  parent_chat_id: string | null;
+  created_by_ai: boolean;
+  /** Only for a side chat opened from the Project chat: `working` while the AI is writing or a message waits, `reported` once
+   *  the AI sent its report and nothing was said since, else `open`. Null for other chats. */
+  side_status: "working" | "open" | "reported" | null;
 };
 
 export type ProjectSummary = {

@@ -338,6 +338,9 @@ export function ChatView({ chat, project, projects, projectPeople, projectOnline
         onAddKey={openAddKey}
         onUpdateKey={() => openSettings("key")}
         onDraft={draftReply}
+        hasMore={room.hasMore}
+        loadingEarlier={room.loadingEarlier}
+        onLoadEarlier={() => void room.loadEarlier()}
         emptyState={room.loaded ? <EmptyChat shared={shared} main={isMain} hasKey={hasKey} onAddKey={openAddKey} /> : null}
         tail={panelDrafts.length ? <div className="panel-draft-tail"><PanelDraftCards drafts={panelDrafts} /></div> : null}
         tailKey={panelDrafts.map((d) => d.id).join(",")}

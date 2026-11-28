@@ -3,10 +3,8 @@ import type { RealtimeChannel } from "@supabase/supabase-js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { notifyChanged } from "../data.tsx";
 import { supabase } from "../supabase.ts";
-import { OPTIMISTIC_SEQ } from "./Messages.tsx";
+import { mergeNewest, mergeOlder, OPTIMISTIC_SEQ, oldestLoadedSeq, PAGE_SIZE } from "../lib/messagePaging.ts";
 
-/** Newest messages loaded when a chat opens. Older ones are not paged in yet. */
-const LOAD_LIMIT = 500;
 /** Broadcasts aren't signed and could be oversized; the saved row is the source of truth anyway. */
 const MAX_STREAM_CHARS = 200_000;
 const TYPING_SHOWN_MS = 4_000;
@@ -24,6 +22,9 @@ export type Proposal = ApprovalEvent & { outcome?: ApprovalDoneEvent["outcome"] 
 export function useChatRoom(chatId: string, meId: string) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loaded, setLoaded] = useState(false);
+  /** Older messages may exist that are not on screen yet ("Load earlier messages"). */
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [streams, setStreams] = useState<Record<string, string>>({});
   const [proposals, setProposals] = useState<Record<string, Proposal>>({});
   /** undefined until loaded; null when the person never opened this chat before */
@@ -57,12 +58,15 @@ export function useChatRoom(chatId: string, meId: string) {
   // Whatever happened while the channel was down is reloaded each time it (re)joins.
   const loadAll = useCallback(async () => {
     const [rows, reads] = await Promise.all([
-      supabase.from("messages").select(MESSAGE_COLUMNS).eq("chat_id", chatId).order("seq", { ascending: false }).limit(LOAD_LIMIT),
+      supabase.from("messages").select(MESSAGE_COLUMNS).eq("chat_id", chatId).order("seq", { ascending: false }).limit(PAGE_SIZE),
       readSeqLoaded.current ? null : supabase.from("chat_reads").select("last_seq").eq("chat_id", chatId).eq("user_id", meId).maybeSingle(),
     ]);
     if (!rows.error) {
       const saved = ((rows.data ?? []) as unknown as ChatMessage[]).reverse();
-      setMessages((prev) => [...saved, ...prev.filter((m) => m.seq === OPTIMISTIC_SEQ && !saved.some((s) => s.id === m.id))]);
+      // Merged, not replaced: older pages the person already loaded stay on screen after a reconnect.
+      const more = mergeNewest(messagesRef.current, saved).hasMore;
+      setMessages((prev) => mergeNewest(prev, saved).messages);
+      if (more !== null) setHasMore(more);
       setLoaded(true);
     }
     if (reads && !readSeqLoaded.current) {
@@ -71,6 +75,23 @@ export function useChatRoom(chatId: string, meId: string) {
     }
     markRead();
   }, [chatId, meId, markRead]);
+
+  /** Loads the page of messages before the oldest one on screen. */
+  const loadEarlier = useCallback(async () => {
+    if (loadingEarlier) return;
+    const before = oldestLoadedSeq(messagesRef.current);
+    if (before === null) return;
+    setLoadingEarlier(true);
+    try {
+      const { data, error } = await supabase.from("messages").select(MESSAGE_COLUMNS).eq("chat_id", chatId).lt("seq", before).order("seq", { ascending: false }).limit(PAGE_SIZE);
+      if (error) return;
+      const page = (data ?? []) as unknown as ChatMessage[];
+      setMessages((prev) => mergeOlder(prev, page).messages);
+      setHasMore(mergeOlder([], page).hasMore);
+    } finally {
+      setLoadingEarlier(false);
+    }
+  }, [chatId, loadingEarlier]);
 
   useEffect(() => {
     const channel = supabase
@@ -161,5 +182,5 @@ export function useChatRoom(chatId: string, meId: string) {
 
   const dropOptimistic = useCallback((id: string) => setMessages((prev) => prev.filter((m) => !(m.id === id && m.seq === OPTIMISTIC_SEQ))), []);
 
-  return { messages, loaded, streams, proposals, readSeq, live, online, typingIds: Object.keys(typingUntil), upsert, dropOptimistic, sendTyping };
+  return { messages, loaded, hasMore, loadingEarlier, loadEarlier, streams, proposals, readSeq, live, online, typingIds: Object.keys(typingUntil), upsert, dropOptimistic, sendTyping };
 }

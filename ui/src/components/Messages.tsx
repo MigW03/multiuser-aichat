@@ -1,6 +1,6 @@
 import { answerPreview, canEditMessage, designChipLabel, designName, findPreviewUrls, IMAGE_ONLY_TEXT, answerOf, isRegenerated, isDesignPath, isLocalProvider, isPlanProvider, isProjectDesignPath, modelName, parseDesignMarker, PROVIDER_BILLING_URLS, PROVIDER_LABELS, previewLabel, type ChatMessage, type DesignRef } from "@mc/shared";
 import { Code2, Copy, CornerUpLeft, File, FilePen, FileText, Monitor, MoreHorizontal, Pencil, Plug, RotateCcw, Shapes, Sparkles, X } from "lucide-react";
-import { Fragment, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AppContext } from "../data.tsx";
 import { designChanged, designRunEnded } from "../lib/designBus.ts";
 import { sameDesignPath } from "../lib/designEditor.ts";
@@ -20,7 +20,8 @@ import { Avatar, Button, AiAvatar, ICON_SM, Menu, STROKE } from "./kit.tsx";
 import { ANSWER_ATTR, SelectionRespond } from "./SelectionRespond.tsx";
 import type { Proposal } from "./useChatRoom.ts";
 
-export const OPTIMISTIC_SEQ = Number.MAX_SAFE_INTEGER;
+import { OPTIMISTIC_SEQ } from "../lib/messagePaging.ts";
+export { OPTIMISTIC_SEQ };
 
 export type MessageListProps = {
   messages: ChatMessage[];
@@ -52,6 +53,10 @@ export type MessageListProps = {
   /** A click in an answer's generated UI drafts a reply to that answer. */
   onDraft?: (m: ChatMessage, text: string) => void;
   emptyState: ReactNode;
+  /** Older messages exist that are not on screen: shows "Load earlier messages" above the first one. */
+  hasMore?: boolean;
+  loadingEarlier?: boolean;
+  onLoadEarlier?: () => void;
   /** Things waiting for the person, shown under the last message (the AI's panel proposals). `tailKey` changes when they do. */
   tail?: ReactNode;
   tailKey?: string;
@@ -140,6 +145,24 @@ export function MessageList(props: MessageListProps) {
     [messages, firstUnread, meId],
   );
 
+  // Loading earlier messages adds rows above the ones being read. The view keeps its distance from the bottom, so what the
+  // person was looking at stays where it was.
+  const loadAnchor = useRef<{ fromBottom: number; firstId: string | undefined } | null>(null);
+  const firstId = messages[0]?.id;
+  useLayoutEffect(() => {
+    const a = loadAnchor.current;
+    const el = scrollRef.current;
+    if (!a || !el) return;
+    if (firstId !== a.firstId) el.scrollTop = el.scrollHeight - el.clientHeight - a.fromBottom;
+    if (!props.loadingEarlier) loadAnchor.current = null;
+  }, [firstId, messages, props.loadingEarlier]);
+  function loadEarlier() {
+    const el = scrollRef.current;
+    if (!el || !props.onLoadEarlier) return;
+    loadAnchor.current = { fromBottom: el.scrollHeight - el.scrollTop - el.clientHeight, firstId };
+    props.onLoadEarlier();
+  }
+
   // Follow new messages unless the person scrolled up to read.
   useEffect(() => {
     if (pinnedToBottom.current) bottomRef.current?.scrollIntoView({ block: "end" });
@@ -164,6 +187,13 @@ export function MessageList(props: MessageListProps) {
     >
       <div className="messages-col">
         {empty && props.emptyState}
+        {!empty && props.hasMore && (
+          <div className="load-earlier">
+            <Button size="sm" onClick={loadEarlier} busy={props.loadingEarlier}>
+              Load earlier messages
+            </Button>
+          </div>
+        )}
         {messages.map((m, i) => {
           const prev = messages[i - 1];
           const showDay = !prev || !sameDay(prev.created_at, m.created_at);

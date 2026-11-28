@@ -13,15 +13,17 @@ import { PANEL_SHORTCUT } from "../lib/shortcuts.ts";
 import { Button, IconButton, ICON, ICON_SM, STROKE, useToast } from "./kit.tsx";
 
 /** Shown in a chat with no messages yet. */
-export function EmptyChat({ shared, hasKey, onAddKey }: { shared: boolean; hasKey: boolean; onAddKey: () => void }) {
+export function EmptyChat({ shared, main = false, hasKey, onAddKey }: { shared: boolean; main?: boolean; hasKey: boolean; onAddKey: () => void }) {
   return (
     <div className="empty-chat">
       <span className="empty-icon" aria-hidden>
         <Sparkles size={22} strokeWidth={STROKE} />
       </span>
-      <h2>{shared ? "Say hi to the team" : "Ask the AI anything"}</h2>
+      <h2>{shared || main ? "Say hi to the team" : "Ask the AI anything"}</h2>
       <p className="muted">
-        {shared
+        {main
+          ? "This is your team's chat. Everyone in the project and the AI is here. Ask anything, or use a side chat for a tangent."
+          : shared
           ? "The AI answers every message unless you tag a person with @. Then it stays quiet and the message is just for them."
           : "Write a message below. The AI answers right away."}
       </p>
@@ -120,7 +122,7 @@ export function Landing({
   const pickReasoning = (r: Reasoning) => choice && setChoice({ ...choice, reasoning: r });
 
   return (
-    <section className="chat-card landing" aria-label="New chat">
+    <section className="chat-card landing" aria-label={project ? "New side chat" : "New chat"}>
       <header className="chat-header">
         {leftCollapsed && (
           <IconButton label="Show chats" shortcut={PANEL_SHORTCUT} onClick={onShowLeft}>
@@ -153,7 +155,7 @@ export function Landing({
             {first ? `, ${first}` : ""}
           </h2>
           <p className="muted">
-            {project ? `Start a chat in ${project.name}. Everyone in the project can see it.` : "Start a chat. Only you and the AI see it until you invite someone."}
+            {project ? `Start a side chat in ${project.name}. Everyone in the project can see it.` : "Start a chat. Only you and the AI see it until you invite someone."}
           </p>
           {!hasKey && keys && (
             <div className="inline-card">

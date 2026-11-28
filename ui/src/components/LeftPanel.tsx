@@ -7,6 +7,7 @@ import { api } from "../api.ts";
 import { APP_NAME } from "../config.ts";
 import { notifyChanged, useApp } from "../data.tsx";
 import { setPinned } from "../lib/actions.ts";
+import { chatSections } from "../lib/mainChat.ts";
 import { navigate, openProjectSettings } from "../lib/router.ts";
 import { listTime } from "../lib/time.ts";
 import { updateWaiting, useUpdate } from "../lib/update.ts";
@@ -49,7 +50,8 @@ export function LeftPanel({ project, projects, chats, members, online, activeCha
   const [dialog, setDialog] = useState<"create" | "join" | "members" | "rename-project" | "delete-project" | null>(null);
 
   const q = query.trim().toLowerCase();
-  const titleMatches = useMemo(() => (chats ?? []).filter((c) => !q || c.title.toLowerCase().includes(q)), [chats, q]);
+  // In a project the project chat has its own row above the side chats.
+  const { main: mainChat, side: sideChats } = useMemo(() => chatSections(chats ?? [], query, !!project), [chats, query, project]);
   const hits = useMessageSearch(query, project?.id ?? null);
 
   function go(route: Parameters<typeof navigate>[0]) {
@@ -125,8 +127,8 @@ export function LeftPanel({ project, projects, chats, members, online, activeCha
             </button>
           )}
         </label>
-        <Button variant="ghost" className="new-chat" block onClick={newChat} title={`New chat (${NEW_CHAT_SHORTCUT.label})`} aria-keyshortcuts={NEW_CHAT_SHORTCUT.keys}>
-          <MessageSquarePlus size={ICON} strokeWidth={STROKE} aria-hidden /> New chat
+        <Button variant="ghost" className="new-chat" block onClick={newChat} title={`${project ? "New side chat" : "New chat"} (${NEW_CHAT_SHORTCUT.label})`} aria-keyshortcuts={NEW_CHAT_SHORTCUT.keys}>
+          <MessageSquarePlus size={ICON} strokeWidth={STROKE} aria-hidden /> {project ? "New side chat" : "New chat"}
         </Button>
       </div>
 
@@ -167,13 +169,22 @@ export function LeftPanel({ project, projects, chats, members, online, activeCha
           </section>
         )}
 
+        {project && mainChat && (
+          <section>
+            <SectionLabel>Project chat</SectionLabel>
+            <ul className="rows">
+              <ChatRow chat={mainChat} active={mainChat.id === activeChatId} meId={me.id} onOpen={() => openChat(mainChat)} />
+            </ul>
+          </section>
+        )}
+
         <section>
-          <SectionLabel>{project ? "Chats" : "Your chats"}</SectionLabel>
-          {chats === undefined ? null : titleMatches.length === 0 ? (
-            <p className="panel-empty small muted">{q ? "No chats match." : project ? "No chats yet. Start the first one." : "No chats yet."}</p>
+          <SectionLabel>{project ? "Side chats" : "Your chats"}</SectionLabel>
+          {chats === undefined ? null : sideChats.length === 0 ? (
+            <p className="panel-empty small muted">{q ? "No chats match." : project ? "No side chats yet. Use one for a tangent." : "No chats yet."}</p>
           ) : (
             <ul className="rows">
-              {titleMatches.map((c) => (
+              {sideChats.map((c) => (
                 <ChatRow key={c.id} chat={c} active={c.id === activeChatId} meId={me.id} onOpen={() => openChat(c)} onRename={() => setRowDialog({ kind: "rename", chat: c })} onDelete={() => setRowDialog({ kind: "delete", chat: c })} canDelete={c.created_by === me.id || canManagePeople(project?.my_role)} />
               ))}
             </ul>
@@ -360,7 +371,8 @@ function useMessageSearch(query: string, projectId: string | null) {
   return hits;
 }
 
-function ChatRow({ chat, active, meId, canDelete, onOpen, onRename, onDelete }: { chat: ChatSummary; active: boolean; meId: string; canDelete: boolean; onOpen: () => void; onRename: () => void; onDelete: () => void }) {
+/** The project chat has no menu: it can't be pinned, renamed or deleted, so it needs no rename or delete handlers. */
+function ChatRow({ chat, active, meId, canDelete = false, onOpen, onRename, onDelete }: { chat: ChatSummary; active: boolean; meId: string; canDelete?: boolean; onOpen: () => void; onRename?: () => void; onDelete?: () => void }) {
   const unread = chat.unread_people + chat.unread_ai;
   const prefix = chat.preview_role === "assistant" ? "AI: " : chat.preview_author === meId && chat.member_count !== 1 ? "You: " : "";
   const shared = chat.member_count > 1;
@@ -380,21 +392,23 @@ function ChatRow({ chat, active, meId, canDelete, onOpen, onRename, onDelete }: 
           {!active && <UnreadBadge people={chat.unread_people} ai={chat.unread_ai} />}
         </span>
       </button>
-      <Menu
-        label={`Options for ${chat.title}`}
-        align="end"
-        className="row-menu"
-        items={[
-          { label: chat.pinned ? "Unpin" : "Pin to top", icon: chat.pinned ? <PinOff size={ICON_SM} strokeWidth={STROKE} /> : <Pin size={ICON_SM} strokeWidth={STROKE} />, onSelect: () => void setPinned(chat.id, meId, !chat.pinned) },
-          { label: "Rename", icon: <Pencil size={ICON_SM} strokeWidth={STROKE} />, onSelect: onRename },
-          ...(canDelete ? ["divider" as const, { label: "Delete", danger: true, icon: <Trash2 size={ICON_SM} strokeWidth={STROKE} />, onSelect: onDelete }] : []),
-        ]}
-        trigger={({ toggle, open }) => (
-          <button type="button" className={`icon-btn row-more ${open ? "open" : ""}`} aria-label={`Options for ${chat.title}`} aria-haspopup="menu" aria-expanded={open} onClick={toggle}>
-            <MoreHorizontal size={ICON_SM} strokeWidth={STROKE} />
-          </button>
-        )}
-      />
+      {!chat.is_main && (
+        <Menu
+          label={`Options for ${chat.title}`}
+          align="end"
+          className="row-menu"
+          items={[
+            { label: chat.pinned ? "Unpin" : "Pin to top", icon: chat.pinned ? <PinOff size={ICON_SM} strokeWidth={STROKE} /> : <Pin size={ICON_SM} strokeWidth={STROKE} />, onSelect: () => void setPinned(chat.id, meId, !chat.pinned) },
+            { label: "Rename", icon: <Pencil size={ICON_SM} strokeWidth={STROKE} />, onSelect: () => onRename?.() },
+            ...(canDelete ? ["divider" as const, { label: "Delete", danger: true, icon: <Trash2 size={ICON_SM} strokeWidth={STROKE} />, onSelect: () => onDelete?.() }] : []),
+          ]}
+          trigger={({ toggle, open }) => (
+            <button type="button" className={`icon-btn row-more ${open ? "open" : ""}`} aria-label={`Options for ${chat.title}`} aria-haspopup="menu" aria-expanded={open} onClick={toggle}>
+              <MoreHorizontal size={ICON_SM} strokeWidth={STROKE} />
+            </button>
+          )}
+        />
+      )}
     </li>
   );
 }

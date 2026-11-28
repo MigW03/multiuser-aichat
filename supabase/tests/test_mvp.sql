@@ -168,7 +168,7 @@ declare p uuid := (select id from ids where name = 'p1'); c uuid; hc uuid;
 begin
   c := public.app_create_chat(uid('ben'), p, 'Launch plan');
   insert into ids values ('c1', c);
-  perform t_assert(t_count_as(uid('cara'), 'select 1 from public.chats') = 1, 'all members see project chats');
+  perform t_assert(t_count_as(uid('cara'), 'select 1 from public.chats') = 2, 'all members see project chats (the project chat and this one)');
   perform t_assert((select count(*) from public.chat_members where chat_id = c) = 0, 'project chats have no chat_members');
   perform t_fails(format($q$select public.app_create_chat(%L, %L, 'x')$q$, uid('eve'), p), 'not_found');
   insert into public.messages (chat_id, author_id, role, status, content) values (c, uid('ben'), 'user', 'done', 'hello team');

@@ -17,6 +17,8 @@ import { MessageEditor } from "./MessageEditor.tsx";
 import { MessageSheet } from "./MessageSheet.tsx";
 import { PictureGrid } from "./Pictures.tsx";
 import { Avatar, Button, AiAvatar, ICON_SM, Menu, STROKE } from "./kit.tsx";
+import { CompactCard } from "./CompactCard.tsx";
+import { compactBoundary, cutLineBefore, isCompacting, isHiddenCompact, newestCompact } from "../lib/compactCard.ts";
 import { ANSWER_ATTR, SelectionRespond } from "./SelectionRespond.tsx";
 import type { Proposal } from "./useChatRoom.ts";
 
@@ -53,6 +55,12 @@ export type MessageListProps = {
   /** A click in an answer's generated UI drafts a reply to that answer. */
   onDraft?: (m: ChatMessage, text: string) => void;
   emptyState: ReactNode;
+  /** May this person take the newest summary card away (host or admin; the creator in a chat of their own)? */
+  canUndoCompact?: boolean;
+  onUndoCompact?: () => void;
+  /** Starts a compaction now ("Retry compaction" under the line the AI no longer sees past). */
+  onCompactNow?: () => void;
+  onCopyText?: (text: string) => void;
   /** Older messages exist that are not on screen: shows "Load earlier messages" above the first one. */
   hasMore?: boolean;
   loadingEarlier?: boolean;
@@ -121,7 +129,12 @@ export function MessageList(props: MessageListProps) {
 
   const byId = useMemo(() => new Map(messages.map((m) => [m.id, m])), [messages]);
   const streaming = messages.find((m) => m.role === "assistant" && m.status === "streaming");
-  const latestAnswerId = useMemo(() => [...messages].reverse().find((m) => m.role === "assistant" && m.kind !== "summary_request" && (m.status === "done" || m.status === "error"))?.id, [messages]);
+  // The newest finished summary card is what the AI reads; messages up to what it covers are shown faded.
+  const card = useMemo(() => newestCompact(messages), [messages]);
+  const boundary = compactBoundary(card);
+  const compacting = isCompacting(messages);
+  const cutId = useMemo(() => (compacting ? null : cutLineBefore(messages, boundary)), [messages, boundary, compacting]);
+  const latestAnswerId = useMemo(() => [...messages].reverse().find((m) => m.role === "assistant" && m.kind !== "summary_request" && m.kind !== "compact" && (m.status === "done" || m.status === "error"))?.id, [messages]);
   // A new finished answer (done, failed or stopped) unlocks a design the AI locked for this chat.
   const seenAnswer = useRef(latestAnswerId);
   useEffect(() => {
@@ -138,10 +151,10 @@ export function MessageList(props: MessageListProps) {
   const lastKeylessOwn = useMemo(() => [...messages].reverse().find((m) => m.author_id === meId && m.skip_reason === "no_key")?.id, [messages, meId]);
   const firstUnread = useMemo(() => {
     if (readSeq === null) return null;
-    return messages.find((m) => m.seq > readSeq && m.seq !== OPTIMISTIC_SEQ && m.author_id !== meId && m.status !== "pending") ?? null;
+    return messages.find((m) => m.seq > readSeq && m.seq !== OPTIMISTIC_SEQ && m.author_id !== meId && m.status !== "pending" && m.kind !== "compact") ?? null;
   }, [messages, readSeq, meId]);
   const unreadCount = useMemo(
-    () => (firstUnread ? messages.filter((m) => m.seq >= firstUnread.seq && m.seq !== OPTIMISTIC_SEQ && m.author_id !== meId && m.kind !== "summary_request" && m.status !== "pending").length : 0),
+    () => (firstUnread ? messages.filter((m) => m.seq >= firstUnread.seq && m.seq !== OPTIMISTIC_SEQ && m.author_id !== meId && m.kind !== "summary_request" && m.kind !== "compact" && m.status !== "pending").length : 0),
     [messages, firstUnread, meId],
   );
 
@@ -195,6 +208,7 @@ export function MessageList(props: MessageListProps) {
           </div>
         )}
         {messages.map((m, i) => {
+          if (isHiddenCompact(m)) return null; // a summary that could not be written leaves nothing behind
           const prev = messages[i - 1];
           const showDay = !prev || !sameDay(prev.created_at, m.created_at);
           const showUnread = firstUnread?.id === m.id && unreadCount > 0;
@@ -210,17 +224,35 @@ export function MessageList(props: MessageListProps) {
                   <span>{unreadCount} new since you last read</span>
                 </div>
               )}
-              <MessageRow
-                m={m}
-                byId={byId}
-                queued={m.status === "pending" && m.author_id === meId}
-                streamingText={streams[m.id]}
-                answerRunning={!!streaming}
-                regenerated={regenerated.has(m.id)}
-                isLatestAnswer={m.id === latestAnswerId}
-                showKeylessCard={m.id === lastKeylessOwn && !hasKey}
-                {...props}
-              />
+              {cutId === m.id && (
+                <div className="cut-line" role="separator">
+                  <span>The AI no longer sees messages above this line</span>
+                  {props.onCompactNow && (
+                    <Button size="sm" variant="ghost" onClick={props.onCompactNow}>
+                      Retry compaction
+                    </Button>
+                  )}
+                </div>
+              )}
+              {(() => {
+                const row = (
+                  <MessageRow
+                    m={m}
+                    byId={byId}
+                    queued={m.status === "pending" && m.author_id === meId}
+                    streamingText={streams[m.id]}
+                    answerRunning={!!streaming}
+                    compacting={compacting}
+                    regenerated={regenerated.has(m.id)}
+                    isLatestAnswer={m.id === latestAnswerId}
+                    showKeylessCard={m.id === lastKeylessOwn && !hasKey}
+                    isNewestCard={m.id === card?.id}
+                    {...props}
+                  />
+                );
+                // Messages the newest card covers are history: still there, but the AI no longer reads them.
+                return boundary !== null && m.kind !== "compact" && m.seq !== OPTIMISTIC_SEQ && m.seq <= boundary ? <div className="history-faded">{row}</div> : row;
+              })()}
             </Fragment>
           );
         })}
@@ -238,6 +270,10 @@ type RowProps = MessageListProps & {
   queued: boolean;
   streamingText?: string;
   answerRunning: boolean;
+  /** A summary card is being written: messages waiting for the AI say so. */
+  compacting: boolean;
+  /** This summary card is the one the AI reads. */
+  isNewestCard: boolean;
   /** An answer that was written again after its question was edited. */
   regenerated: boolean;
   isLatestAnswer: boolean;
@@ -246,6 +282,7 @@ type RowProps = MessageListProps & {
 
 function MessageRow(props: RowProps) {
   const { m } = props;
+  if (m.kind === "compact") return <CompactCard m={m} history={!props.isNewestCard} canUndo={props.canUndoCompact === true} onUndo={() => props.onUndoCompact?.()} onCopy={(t) => props.onCopyText?.(t)} />;
   if (m.role === "assistant") return <AssistantMessage {...props} />;
   if (m.kind === "summary_request") return <SummaryRequest {...props} />;
   return <UserMessage {...props} />;
@@ -272,7 +309,7 @@ function editedTitle(iso: string) {
 }
 
 function UserMessage(props: RowProps) {
-  const { m, meId, names, avatars, queued, answerRunning, showKeylessCard } = props;
+  const { m, meId, names, avatars, queued, answerRunning, compacting, showKeylessCard } = props;
   const own = m.author_id === meId;
   const name = names.get(m.author_id ?? "") ?? "Someone";
   const waiting = queued && answerRunning;
@@ -356,7 +393,7 @@ function UserMessage(props: RowProps) {
             />
           </div>
         )}
-        {waiting && <div className="msg-note muted">In line · next after this reply</div>}
+        {waiting && <div className="msg-note muted">{compacting ? "In line · compacting older messages" : "In line · next after this reply"}</div>}
         {!waiting && m.status === "processing" && own && <div className="msg-note muted">The AI is on it</div>}
         {m.skip_reason === "mention" && <div className="msg-note muted">AI skipped</div>}
         {m.skip_reason === "no_key" && <div className="msg-note muted">People only · no AI key{own ? ". Add a key so the AI can answer you" : ""}</div>}

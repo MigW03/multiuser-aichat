@@ -1,4 +1,4 @@
-import { DEFAULT_CHAT_TITLE, IMAGE_LIMITS, IMAGE_ONLY_TEXT, isExcerptOf, isLocalProvider, isPlanProvider, LIMITS, parseDesignMarker, PROVIDER_IDS, PROVIDER_LABELS, REASONING_LEVELS, type EditMessageResponse, type MessageMeta, type ImageUrlsResponse, type SendMessageResponse, type SkipReason } from "@mc/shared";
+import { canManagePeople, DEFAULT_CHAT_TITLE, IMAGE_LIMITS, IMAGE_ONLY_TEXT, isExcerptOf, isLocalProvider, isPlanProvider, LIMITS, parseDesignMarker, PROVIDER_IDS, PROVIDER_LABELS, REASONING_LEVELS, type EditMessageResponse, type MessageMeta, type ImageUrlsResponse, type Role, type SendMessageResponse, type SkipReason } from "@mc/shared";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { rateLimit, type AuthVars } from "../auth.ts";
@@ -7,6 +7,7 @@ import { dbError } from "../errors.ts";
 import { claimImages, imagePathsOfChats, releaseImages, removeImageFiles, signedUrls, storeImage } from "../images.ts";
 import { listKeyHints } from "../keys.ts";
 import { decideEdit, EDIT_WAIT, type EditAnswer, type EditTarget } from "../message-edit.ts";
+import { COMPACT_LOCK_SECONDS, compactChat } from "../compaction.ts";
 import { processChatQueue, stopRun } from "../run-queue.ts";
 import { admin } from "../supabase.ts";
 import { createInviteFor, listInvitesFor } from "./invites.ts";
@@ -252,6 +253,50 @@ chats.post("/:id/summarize", rateLimit("summarize", 10, 60_000), async (c) => {
   if (error) return c.json({ error: "Could not start the summary" }, 400);
   void processChatQueue(chatId).catch((e) => console.error(`[run] chat ${chatId}:`, e));
   return c.json({ id });
+});
+
+// Condenses the older part of the chat into a summary card now, with the caller's own key. Any member of the chat can.
+const compactBody = z.object(modelBody);
+chats.post("/:id/compact", rateLimit("compact", 6, 60_000), async (c) => {
+  const chatId = c.req.param("id");
+  const parsed = compactBody.safeParse(await c.req.json().catch(() => null));
+  if (!uuid.safeParse(chatId).success || !parsed.success) return c.json({ error: "Invalid request" }, 400);
+  const userId = c.get("userId");
+  if (!(await canAccess(userId, chatId))) return c.json({ error: NOT_FOUND }, 404);
+  if (!(await listKeyHints(userId)).some((k) => k.provider === parsed.data.provider)) return c.json({ error: "Add an AI key in Settings first." }, 400);
+  // The chat's run lock keeps this from overlapping an answer being written (or another compaction).
+  const { data: claimed } = await admin.rpc("claim_chat_run", { p_chat_id: chatId, p_seconds: COMPACT_LOCK_SECONDS });
+  if (!claimed) return c.json({ error: "The AI is busy in this chat. Try again when it has finished.", code: "busy" }, 409);
+  try {
+    const out = await compactChat(admin, chatId, { userId, provider: parsed.data.provider, model: parsed.data.model }, true);
+    if (out.status === "done") return c.json({ compacted: out.count });
+    if (out.status === "skipped") return c.json({ error: "There aren't enough older messages to condense yet.", code: "not_enough" }, 409);
+    return c.json({ error: out.text, code: out.code }, 502);
+  } finally {
+    await admin.from("chats").update({ run_lock_until: null }).eq("id", chatId);
+    // A message that arrived while the chat was locked is answered now.
+    void processChatQueue(chatId).catch((e) => console.error(`[run] chat ${chatId}:`, e));
+  }
+});
+
+// Takes the newest summary card away, so the AI reads the original messages again. In a project: the host or an admin.
+// A chat of your own: its creator.
+chats.delete("/:id/compact", rateLimit("compact", 6, 60_000), async (c) => {
+  const chatId = c.req.param("id");
+  if (!uuid.safeParse(chatId).success) return c.json({ error: "Invalid request" }, 400);
+  const userId = c.get("userId");
+  if (!(await canAccess(userId, chatId))) return c.json({ error: NOT_FOUND }, 404);
+  const { data: chat } = await admin.from("chats").select("project_id, created_by").eq("id", chatId).maybeSingle();
+  if (!chat) return c.json({ error: NOT_FOUND }, 404);
+  const allowed = chat.project_id ? canManagePeople(((await admin.rpc("project_role_of", { p_user: userId, p_project: chat.project_id })).data as Role | null) ?? null) : chat.created_by === userId;
+  if (!allowed) return c.json({ error: "Only the host or an admin can undo a compaction.", code: "forbidden" }, 403);
+  const { data: cards } = await admin.from("messages").select("id, status").eq("chat_id", chatId).eq("kind", "compact").order("seq", { ascending: false }).limit(5);
+  if ((cards ?? []).some((x) => x.status === "streaming")) return c.json({ error: "The summary is still being written." }, 409);
+  const card = (cards ?? []).find((x) => x.status === "done");
+  if (!card) return c.json({ error: "There is no summary to undo." }, 404);
+  const { error } = await admin.from("messages").delete().eq("id", card.id).eq("kind", "compact");
+  if (error) return c.json({ error: "Could not undo the compaction." }, 500);
+  return c.json({ ok: true });
 });
 
 // Stops the answer that is being written for the caller. What was written so far stays.

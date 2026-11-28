@@ -1,4 +1,5 @@
 import {
+  AI_HISTORY_MESSAGES,
   isLocalProvider,
   isPlanProvider,
   isProvider,
@@ -42,6 +43,8 @@ import type { CallOptions, RelayRequest } from "./folder-relay.ts";
 import type { McpCallOptions, McpRequest } from "./mcp-relay.ts";
 import { chatgptProviderOptions } from "./chatgpt.ts";
 import { ClaudeCodeError } from "./claude-code-error.ts";
+import { COMPACT_LOCK_SECONDS, compactChat, newestCard, type Payer } from "./compaction.ts";
+import { afterCard, withSummaryBlock } from "./compaction-core.ts";
 import { getUserKey } from "./keys.ts";
 import { newestPictureIds, promptName, toModelMessages, transcriptText, withinBudget, type Row } from "./model-messages.ts";
 import { languageModel, ProviderError, reasoningOptions } from "./providers.ts";
@@ -52,7 +55,7 @@ import { pickSmartModel } from "./smart-pick.ts";
 import type { PickInput } from "./smart-rules.ts";
 import { admin, type Admin } from "./supabase.ts";
 
-const HISTORY_LIMIT = 60;
+const HISTORY_LIMIT = AI_HISTORY_MESSAGES;
 const SUMMARY_LIMIT = 400;
 const LOCK_SECONDS = 300;
 /** A run that may propose file changes can wait for the host's decision (up to 5 minutes each), so its lock is longer. */
@@ -108,14 +111,27 @@ export async function processChatQueue(chatId: string): Promise<void> {
     const { data: claimed } = await admin.rpc("claim_chat_run", { p_chat_id: chatId, p_seconds: LOCK_SECONDS });
     if (!claimed) return; // another run owns the chat and will pick up new messages
     try {
-      while (await runOnce(admin, chatId)) {
-        /* keep draining */
+      for (;;) {
+        const run = await runOnce(admin, chatId);
+        if (!run) break;
+        // Still inside the chat's lock: a chat that has grown long is condensed before the next answer is written.
+        if (run.payer) await compactAfterAnswer(chatId, run.payer);
       }
     } finally {
       await admin.from("chats").update({ run_lock_until: null }).eq("id", chatId);
     }
     // Re-check after releasing the lock so a message that landed in the gap isn't stranded.
   } while (await hasPending(chatId));
+}
+
+/** Condenses the chat if it has grown past the trigger. Never throws and never holds the chat for long: the queue goes on either way. */
+async function compactAfterAnswer(chatId: string, payer: Payer): Promise<void> {
+  try {
+    await admin.from("chats").update({ run_lock_until: new Date(Date.now() + COMPACT_LOCK_SECONDS * 1000).toISOString() }).eq("id", chatId);
+    await compactChat(admin, chatId, payer, false);
+  } catch (e) {
+    console.error(`[compact] chat ${chatId}:`, e instanceof Error ? e.message : e);
+  }
 }
 
 /**
@@ -186,8 +202,11 @@ type Pending = {
   meta: MessageMeta;
 };
 
+/** What a finished run tells the queue. `payer`: set when an answer was written, so the chat may be condensed with the same key and model. */
+type RunDone = { payer: Payer | null };
+
 /** Returns false when there was nothing to do. */
-async function runOnce(db: Admin, chatId: string): Promise<boolean> {
+async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
   const { data } = await db
     .from("messages")
     .select("id, author_id, kind, provider, model, reasoning, run_id, meta")
@@ -240,6 +259,9 @@ async function runOnce(db: Admin, chatId: string): Promise<boolean> {
   const auto: { chosen: boolean; fallback: string | null } = { chosen: false, fallback: null };
   /** Designs this answer started saving, so open canvases are unlocked when it ends, however it ends. */
   const designs = { projectId: "", paths: new Set<string>() };
+  /** The model that wrote the answer (with Auto, the one that was chosen), once it is known. */
+  let usedModel: string | null = null;
+  let answered = false;
   try {
     const { data: members } = await db.rpc("app_chat_people", { p_chat_id: chatId });
     const names = new Map<string, string>(((members ?? []) as { id: string; display_name: string }[]).map((m) => [m.id, promptName(m.display_name)]));
@@ -325,7 +347,10 @@ async function runOnce(db: Admin, chatId: string): Promise<boolean> {
       messages = [{ role: "user", content: `Chat transcript:\n\n${transcriptText(transcript, names)}` }];
       picking = choose({ latest: `Write a recap of a team chat of ${transcript.length} messages: what it was about, decisions, open questions and next steps.`, context: [], pictures: false });
     } else {
-      const { data: history } = await db
+      // A chat that was condensed: the AI reads the newest card's summary, then the messages after what it covers.
+      const card = await newestCard(db, chatId);
+      const cardSeq = card ? Number(card.meta.to_seq ?? 0) : null;
+      let historyQuery = db
         .from("messages")
         .select(ROW_COLUMNS)
         .eq("chat_id", chatId)
@@ -333,7 +358,9 @@ async function runOnce(db: Admin, chatId: string): Promise<boolean> {
         .in("status", ["done", "processing"])
         .order("seq", { ascending: false })
         .limit(HISTORY_LIMIT);
-      const rows = ((history ?? []) as Row[]).reverse();
+      if (cardSeq !== null) historyQuery = historyQuery.gt("seq", cardSeq);
+      const { data: history } = await historyQuery;
+      const rows = afterCard(((history ?? []) as Row[]).reverse(), cardSeq);
       // With Auto the model is chosen from the asker's newest message(s), with a few earlier messages as context.
       const mine = rows.filter((r) => batchIds.includes(r.id));
       picking = choose({
@@ -346,6 +373,7 @@ async function runOnce(db: Admin, chatId: string): Promise<boolean> {
       // The AI gets the files of the newest pictures only; older ones are named as not shown.
       const pictures = await loadImages(chatId, newestPictureIds(withinBudget(rows)));
       messages = toModelMessages(rows, names, pictures);
+      if (card) messages = withSummaryBlock(messages, card.content);
 
       // A project chat can read the project's shared folder, if one is shared. The check is the asker's own membership.
       const { data: chatRow } = await db.from("chats").select("project_id").eq("id", chatId).maybeSingle();
@@ -441,6 +469,7 @@ async function runOnce(db: Admin, chatId: string): Promise<boolean> {
     }
 
     await picking;
+    usedModel = runModel;
     // Chat answers may add visuals the app draws (generated UI); summaries stay plain Markdown. The model's name is known only now.
     if (!summary) instructions = `${chatInstructions(asker, runModel)}\n\n${genUiInstructions}`;
     const model = languageModel(provider, apiKey, runModel);
@@ -510,6 +539,7 @@ async function runOnce(db: Admin, chatId: string): Promise<boolean> {
     if (auto.chosen) meta = { ...meta, smart: true, ...(auto.fallback ? { smart_fallback: auto.fallback } : {}) };
     await db.from("messages").update({ content: text, status: "done", meta }).eq("id", assistant.id);
     await db.from("messages").update({ status: "done" }).in("id", batchIds);
+    answered = true;
   } catch (err) {
     if (err instanceof UserFacing && err.code === "stopped" && text.trim()) {
       // Stopping keeps what was written so far.
@@ -528,7 +558,7 @@ async function runOnce(db: Admin, chatId: string): Promise<boolean> {
     for (const path of designs.paths) void designAi(designs.projectId, { path, state: "done", by: authorId ?? "", chatId });
     await db.removeChannel(channel);
   }
-  return true;
+  return { payer: answered && !summary && authorId && provider && usedModel ? { userId: authorId, provider, model: usedModel } : null };
 }
 
 /** The models Auto may choose from for this asker. Auto works only when the asker switched Smart model selection on, with a big enough set. */

@@ -97,6 +97,17 @@ export const LIMITS = {
 export const SMART_MODEL_ID = "typesafe/jev-router";
 export const isSmartModel = (model: string | null | undefined): boolean => model === SMART_MODEL_ID;
 
+/**
+ * Auto compaction: when the AI's view of a chat (the newest summary card plus the messages after it) grows past
+ * COMPACT_TRIGGER_CHARS, everything but the newest COMPACT_KEEP_MESSAGES messages is folded into one summary card.
+ * A chat needs at least COMPACT_MIN_MESSAGES messages after its newest card before that happens on its own.
+ */
+export const COMPACT_TRIGGER_CHARS = 70_000;
+export const COMPACT_KEEP_MESSAGES = 20;
+export const COMPACT_MIN_MESSAGES = 30;
+/** What the AI sends to the model with each answer, newest first: at most this many messages (the card, when there is one, comes first). */
+export const AI_HISTORY_MESSAGES = 60;
+
 /** Pictures attached to a message. The same numbers are enforced by the browser, the server and the storage bucket. */
 export const IMAGE_LIMITS = {
   perMessage: 4,
@@ -126,7 +137,8 @@ export type AssignableRole = (typeof ASSIGNABLE_ROLES)[number];
 export const canManagePeople = (role: Role | null | undefined) => role === "host" || role === "admin";
 
 export type MessageStatus = "pending" | "processing" | "streaming" | "done" | "error";
-export type MessageKind = "message" | "summary_request" | "summary";
+/** `compact`: the AI's summary of the older part of a chat (see COMPACT_*). It is not a message people wrote. */
+export type MessageKind = "message" | "summary_request" | "summary" | "compact";
 export type SkipReason = "mention" | "no_key";
 export type SummaryScope = "unread" | "day" | "all";
 
@@ -139,6 +151,10 @@ export type MessageMeta = {
   from_seq?: number;
   count?: number;
   since?: string;
+  // compact (answer): the messages it replaces for the AI, from_seq to to_seq, how many, and the time of the first and last one.
+  // Rolling: a newer card covers what the card before it covered, so from_seq, count and since run from the start of the chat.
+  to_seq?: number;
+  until?: string;
   // error answers
   error?: AiErrorCode;
   // a reply to a highlighted part of an answer: the excerpt

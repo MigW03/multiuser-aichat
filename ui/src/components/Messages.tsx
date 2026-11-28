@@ -18,7 +18,7 @@ import { MessageSheet } from "./MessageSheet.tsx";
 import { PictureGrid } from "./Pictures.tsx";
 import { Avatar, Button, AiAvatar, ICON_SM, Menu, STROKE } from "./kit.tsx";
 import { CompactCard } from "./CompactCard.tsx";
-import { SideChatCard } from "./SideChatCard.tsx";
+import { ReportCard, SideChatCard } from "./SideChatCard.tsx";
 import { isHiddenSideChat } from "../lib/sideChat.ts";
 import { compactBoundary, cutLineBefore, isCompacting, isHiddenCompact, newestCompact } from "../lib/compactCard.ts";
 import { ANSWER_ATTR, SelectionRespond } from "./SelectionRespond.tsx";
@@ -60,6 +60,8 @@ export type MessageListProps = {
   /** The project and its chats, so a side chat's card can show where that chat stands and open it. */
   projectId?: string;
   sideChats?: ChatSummary[];
+  /** This is the Project chat (a report shows as a card with its content; in a side chat it is the "Reported" confirmation). */
+  isMainChat?: boolean;
   /** May this person take the newest summary card away (host or admin; the creator in a chat of their own)? */
   canUndoCompact?: boolean;
   onUndoCompact?: () => void;
@@ -156,10 +158,10 @@ export function MessageList(props: MessageListProps) {
   const lastKeylessOwn = useMemo(() => [...messages].reverse().find((m) => m.author_id === meId && m.skip_reason === "no_key")?.id, [messages, meId]);
   const firstUnread = useMemo(() => {
     if (readSeq === null) return null;
-    return messages.find((m) => m.seq > readSeq && m.seq !== OPTIMISTIC_SEQ && m.author_id !== meId && m.status !== "pending" && m.kind !== "compact" && m.kind !== "side_chat") ?? null;
+    return messages.find((m) => m.seq > readSeq && m.seq !== OPTIMISTIC_SEQ && m.author_id !== meId && m.status !== "pending" && m.kind !== "compact" && m.kind !== "side_chat" && !(m.kind === "report" && m.meta.status === "sent")) ?? null;
   }, [messages, readSeq, meId]);
   const unreadCount = useMemo(
-    () => (firstUnread ? messages.filter((m) => m.seq >= firstUnread.seq && m.seq !== OPTIMISTIC_SEQ && m.author_id !== meId && m.kind !== "summary_request" && m.kind !== "compact" && m.kind !== "side_chat" && m.status !== "pending").length : 0),
+    () => (firstUnread ? messages.filter((m) => m.seq >= firstUnread.seq && m.seq !== OPTIMISTIC_SEQ && m.author_id !== meId && m.kind !== "summary_request" && m.kind !== "compact" && m.kind !== "side_chat" && !(m.kind === "report" && m.meta.status === "sent") && m.status !== "pending").length : 0),
     [messages, firstUnread, meId],
   );
 
@@ -288,6 +290,7 @@ type RowProps = MessageListProps & {
 
 function MessageRow(props: RowProps) {
   const { m } = props;
+  if (m.kind === "report") return <ReportCard m={m} meId={props.meId} names={props.names} projectId={props.projectId} sideChats={props.sideChats} inProjectChat={props.isMainChat === true} />;
   if (m.kind === "side_chat") return <SideChatCard m={m} meId={props.meId} names={props.names} projectId={props.projectId} sideChats={props.sideChats} />;
   if (m.kind === "compact") return <CompactCard m={m} history={!props.isNewestCard} canUndo={props.canUndoCompact === true} onUndo={() => props.onUndoCompact?.()} onCopy={(t) => props.onCopyText?.(t)} />;
   if (m.role === "assistant") return <AssistantMessage {...props} />;

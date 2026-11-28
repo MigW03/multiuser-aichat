@@ -86,6 +86,13 @@ describe("transcript", () => {
     assert.equal(transcriptLine(row(2, "hi", { role: "assistant", author_id: null }), names), "[2026-11-27 10:30] AI: hi");
     assert.equal(transcriptLine(row(3, "x", { author_id: "ghost" }), names), "[2026-11-27 10:30] Someone: x");
   });
+  it("writes side chat cards, notes and reports as one app note, and leaves out an offer nobody accepted", () => {
+    const card = (extra: Partial<Row>) => row(1, "brief", { kind: "side_chat", role: "assistant", author_id: null, ...extra });
+    assert.match(transcriptLine(card({ meta: { status: "working", title: "Pricing", paid_by: "ana" } }), names), /^\[2026-11-27 10:30\] App: \[Note from the app: the AI opened the side chat "Pricing" for Ana\.\]$/);
+    assert.match(transcriptLine(row(2, "Decided: x", { kind: "report", role: "assistant", meta: { status: "reported", title: "Pricing", paid_by: "ana" } }), names), /App: \[Note from the app: the side chat "Pricing" reported/);
+    assert.equal(transcriptLine(card({ meta: { status: "proposed" } }), names), "");
+    assert.deepEqual(chunkTranscript([card({ meta: { status: "dismissed" } })], names), []);
+  });
   it("counts pictures instead of sending them", () => {
     assert.match(transcriptLine(row(1, "look", { images: ["a", "b"] }), names), /\[2 pictures attached\]$/);
   });

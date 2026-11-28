@@ -112,10 +112,10 @@ export function ChatView({ chat, project, chats, projects, projectPeople, projec
   const isMain = chat.is_main;
   const canDelete = !isMain && (chat.created_by === me.id || manage);
   const hasKey = (keys?.length ?? 0) > 0;
-  const hasUnread = room.readSeq !== undefined && room.readSeq !== null && room.messages.some((m) => m.seq > room.readSeq! && m.seq !== OPTIMISTIC_SEQ && m.author_id !== me.id && m.status !== "pending" && m.kind !== "summary_request" && m.kind !== "compact" && m.kind !== "side_chat");
+  const hasUnread = room.readSeq !== undefined && room.readSeq !== null && room.messages.some((m) => m.seq > room.readSeq! && m.seq !== OPTIMISTIC_SEQ && m.author_id !== me.id && m.status !== "pending" && m.kind !== "summary_request" && m.kind !== "compact" && m.kind !== "side_chat" && !(m.kind === "report" && m.meta.status === "sent"));
   const canStop = room.messages.some((m) => (m.role === "assistant" && m.status === "streaming" && m.for_user_id === me.id) || (m.author_id === me.id && m.status === "processing"));
   const typing = typingText(room.typingIds.map((id) => names.get(id)).filter((n): n is string => !!n));
-  const doneCount = room.messages.filter((m) => m.status === "done" && m.kind !== "summary_request" && m.kind !== "compact" && m.kind !== "side_chat").length;
+  const doneCount = room.messages.filter((m) => m.status === "done" && m.kind !== "summary_request" && m.kind !== "compact" && m.kind !== "side_chat" && !(m.kind === "report" && m.meta.status === "sent")).length;
 
   async function send(out: OutgoingMessage, raw = false): Promise<boolean> {
     // In a project, a message about a design starts with its marker (the open design, the layers picked, canvas edits).
@@ -370,6 +370,7 @@ export function ChatView({ chat, project, chats, projects, projectPeople, projec
         onAddKey={openAddKey}
         onUpdateKey={() => openSettings("key")}
         onDraft={draftReply}
+        isMainChat={isMain}
         {...(project ? { projectId: project.id } : {})}
         {...(chats ? { sideChats: chats } : {})}
         canUndoCompact={project ? manage : chat.created_by === me.id}

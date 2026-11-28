@@ -1,5 +1,5 @@
 import { DEFAULT_CHAT_TITLE, IMAGE_LIMITS, IMAGE_ONLY_TEXT, isExcerptOf, isLocalProvider, isPlanProvider, LIMITS, parseDesignMarker, PROVIDER_IDS, PROVIDER_LABELS, REASONING_LEVELS, type EditMessageResponse, type MessageMeta, type ImageUrlsResponse, type SendMessageResponse, type SkipReason } from "@mc/shared";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { rateLimit, type AuthVars } from "../auth.ts";
 import { nameChat } from "../chat-title.ts";
@@ -49,6 +49,15 @@ async function canAccess(userId: string, chatId: string): Promise<boolean> {
   return data === true;
 }
 
+/** The database refuses to rename or delete a project's own chat with "forbidden". This says why, so the message makes sense. */
+async function mainChatError(c: Context, chatId: string, error: { message?: string }, what: "renamed" | "deleted") {
+  if ((error.message ?? "").trim() === "forbidden") {
+    const { data } = await admin.from("chats").select("is_main").eq("id", chatId).maybeSingle();
+    if (data?.is_main) return c.json({ error: `The project chat can't be ${what}.`, code: "main_chat" }, 403);
+  }
+  return dbError(c, error);
+}
+
 /** Ids of the people currently in the chat (project members, or the chat's own members). */
 async function currentMemberIds(chat: { id: string; project_id: string | null }): Promise<Set<string>> {
   const { data } = chat.project_id
@@ -72,7 +81,7 @@ chats.patch("/:id", async (c) => {
   const parsed = titleBody.safeParse(await c.req.json().catch(() => null));
   if (!uuid.safeParse(c.req.param("id")).success || !parsed.success) return c.json({ error: "Give the chat a title (80 characters at most)." }, 400);
   const { data, error } = await admin.rpc("app_rename_chat", { p_user: c.get("userId"), p_chat: c.req.param("id"), p_title: parsed.data.title });
-  return error ? dbError(c, error) : c.json({ title: data as string });
+  return error ? mainChatError(c, c.req.param("id"), error, "renamed") : c.json({ title: data as string });
 });
 
 chats.delete("/:id", async (c) => {
@@ -80,7 +89,7 @@ chats.delete("/:id", async (c) => {
   // The pictures' files are removed from storage once the database accepts the delete (it checks who may delete).
   const paths = await imagePathsOfChats([c.req.param("id")]);
   const { error } = await admin.rpc("app_delete_chat", { p_user: c.get("userId"), p_chat: c.req.param("id") });
-  if (error) return dbError(c, error);
+  if (error) return mainChatError(c, c.req.param("id"), error, "deleted");
   void removeImageFiles(paths);
   return c.json({ ok: true });
 });

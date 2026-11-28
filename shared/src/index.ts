@@ -68,6 +68,8 @@ export const DEFAULT_REASONING: Reasoning = "medium";
 
 /** What a chat is called until its first message names it. The database default is the same text. */
 export const DEFAULT_CHAT_TITLE = "New chat";
+/** The one chat every project starts with (ChatSummary.is_main). Its name is fixed. */
+export const MAIN_CHAT_TITLE = "Project chat";
 
 /** Limits enforced by both the server and the database. */
 export const LIMITS = {
@@ -216,6 +218,8 @@ export type ChatSummary = {
   pinned: boolean;
   unread_people: number;
   unread_ai: number;
+  /** The project's own chat ("Project chat"): everyone and the AI, one per project. It can't be renamed, deleted or pinned. */
+  is_main: boolean;
 };
 
 export type ProjectSummary = {

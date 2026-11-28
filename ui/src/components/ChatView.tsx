@@ -1,5 +1,5 @@
 import { lastEditableOf, DEFAULT_CHAT_TITLE, DEFAULT_REASONING, IMAGE_ONLY_TEXT, isSmartModel, LIMITS, NOTE_LIMITS, canManagePeople, modelName, type ChatMessage, type ChatSummary, type Person, type ProjectSummary, type Reasoning, type ModelChoice } from "@mc/shared";
-import { Link2, Monitor, MoreHorizontal, PanelLeftOpen, Pencil, Pin, PinOff, Shapes, Sparkles, Trash2, UserPlus, Users } from "lucide-react";
+import { ChevronLeft, Link2, Monitor, MoreHorizontal, PanelLeftOpen, Pencil, Pin, PinOff, Shapes, Sparkles, Trash2, UserPlus, Users } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api.ts";
 import { fetchChatPeople, notifyChanged, useApp, useLive } from "../data.tsx";
@@ -22,7 +22,7 @@ import { usePanelDrafts } from "../lib/panels.ts";
 import { useSkills } from "../lib/skills.ts";
 import { skillMenu } from "../lib/skillsText.ts";
 import { PANEL_SHORTCUT } from "../lib/shortcuts.ts";
-import { Avatar, IconButton, ICON, ICON_SM, Menu, STROKE, useToast } from "./kit.tsx";
+import { Avatar, Button, IconButton, ICON, ICON_SM, Menu, STROKE, useToast } from "./kit.tsx";
 import { ProjectSwitcher } from "./ProjectSwitcher.tsx";
 import { useChatRoom } from "./useChatRoom.ts";
 
@@ -104,7 +104,9 @@ export function ChatView({ chat, project, projects, projectPeople, projectOnline
   const others = people.filter((p) => p.id !== me.id);
   const shared = project ? people.length > 1 : chat.member_count > 1;
   const manage = project ? canManagePeople(project.my_role) : false;
-  const canDelete = chat.created_by === me.id || manage;
+  // The project's own chat can't be renamed, deleted or pinned. Other chats of the project are side chats.
+  const isMain = chat.is_main;
+  const canDelete = !isMain && (chat.created_by === me.id || manage);
   const hasKey = (keys?.length ?? 0) > 0;
   const hasUnread = room.readSeq !== undefined && room.readSeq !== null && room.messages.some((m) => m.seq > room.readSeq! && m.seq !== OPTIMISTIC_SEQ && m.author_id !== me.id && m.status !== "pending" && m.kind !== "summary_request");
   const canStop = room.messages.some((m) => (m.role === "assistant" && m.status === "streaming" && m.for_user_id === me.id) || (m.author_id === me.id && m.status === "processing"));
@@ -236,8 +238,12 @@ export function ChatView({ chat, project, projects, projectPeople, projectOnline
   const pickReasoning = (r: Reasoning) => choice && setChoice({ ...choice, reasoning: r });
 
   const menuItems = [
-    { label: chat.pinned ? "Unpin" : "Pin to top", icon: chat.pinned ? <PinOff size={ICON_SM} strokeWidth={STROKE} /> : <Pin size={ICON_SM} strokeWidth={STROKE} />, onSelect: () => void setPinned(chat.id, me.id, !chat.pinned) },
-    { label: "Rename", icon: <Pencil size={ICON_SM} strokeWidth={STROKE} />, onSelect: () => setDialog("rename") },
+    ...(isMain
+      ? []
+      : [
+          { label: chat.pinned ? "Unpin" : "Pin to top", icon: chat.pinned ? <PinOff size={ICON_SM} strokeWidth={STROKE} /> : <Pin size={ICON_SM} strokeWidth={STROKE} />, onSelect: () => void setPinned(chat.id, me.id, !chat.pinned) },
+          { label: "Rename", icon: <Pencil size={ICON_SM} strokeWidth={STROKE} />, onSelect: () => setDialog("rename") },
+        ]),
     ...(!project ? [{ label: "Invite someone", icon: <UserPlus size={ICON_SM} strokeWidth={STROKE} />, onSelect: () => openInvite({ kind: "chat", chatId: chat.id }) }] : []),
     ...(project
       ? [{ label: "Copy link to chat", icon: <Link2 size={ICON_SM} strokeWidth={STROKE} />, onSelect: () => void copyText(`${shareBaseUrl()}#/p/${project.id}/c/${chat.id}`).then((ok) => toast.push(ok ? "Link copied" : "Could not copy")) }]
@@ -254,9 +260,19 @@ export function ChatView({ chat, project, projects, projectPeople, projectOnline
           </IconButton>
         )}
         {leftCollapsed && project && <ProjectSwitcher project={project} projects={projects} variant="header" />}
+        {project && !isMain && (
+          <Button size="sm" variant="ghost" onClick={() => navigate({ name: "project", projectId: project.id, chatId: null })} title="Back to the project chat">
+            <ChevronLeft size={ICON_SM} strokeWidth={STROKE} aria-hidden /> Project chat
+          </Button>
+        )}
         <div className="chat-title">
           <h1 className={`truncate ${chat.title === DEFAULT_CHAT_TITLE ? "unnamed" : ""}`}>{chat.title}</h1>
-          {shared && (
+          {isMain && (
+            <span className="small muted truncate">
+              · {people.length} {people.length === 1 ? "person" : "people"}
+            </span>
+          )}
+          {shared && !isMain && (
             <span className="group-chip" title={project ? "Shared with the project" : "Shared chat"}>
               <Users size={ICON_SM} strokeWidth={STROKE} aria-hidden />
               {people.length}
@@ -322,7 +338,7 @@ export function ChatView({ chat, project, projects, projectPeople, projectOnline
         onAddKey={openAddKey}
         onUpdateKey={() => openSettings("key")}
         onDraft={draftReply}
-        emptyState={room.loaded ? <EmptyChat shared={shared} hasKey={hasKey} onAddKey={openAddKey} /> : null}
+        emptyState={room.loaded ? <EmptyChat shared={shared} main={isMain} hasKey={hasKey} onAddKey={openAddKey} /> : null}
         tail={panelDrafts.length ? <div className="panel-draft-tail"><PanelDraftCards drafts={panelDrafts} /></div> : null}
         tailKey={panelDrafts.map((d) => d.id).join(",")}
       />

@@ -19,6 +19,7 @@ import { useNarrow, useProjectPresence } from "../lib/hooks.ts";
 import { previewBridge } from "../lib/preview.ts";
 import { clearPref, PREF, readPref, writePref } from "../lib/prefs.ts";
 import { loadModels } from "../lib/models.ts";
+import { landsOnMainChat, mainChatOf } from "../lib/mainChat.ts";
 import { navigate, useRoute } from "../lib/router.ts";
 import { NEW_CHAT_SHORTCUT, PANEL_SHORTCUT } from "../lib/shortcuts.ts";
 import { supabase } from "../supabase.ts";
@@ -145,7 +146,10 @@ export function Shell({ userId }: { userId: string }) {
   const [drawer, setDrawer] = useState(false);
   const left = useLeftWidth(userId);
   const right = useRightWidth(userId);
-  const activeChatId = route.name === "homeChat" ? route.chatId : route.name === "project" ? route.chatId : null;
+  // Opening a project with nothing picked lands in its project chat, once the list of chats says which one it is.
+  const landing = route.name === "project" && landsOnMainChat(route);
+  const mainChat = landing ? mainChatOf(chats.data, projectId) : null;
+  const activeChatId = route.name === "homeChat" ? route.chatId : route.name === "project" ? (route.chatId ?? mainChat?.id ?? null) : null;
   const settingsOpen = route.name === "project" && route.view === "settings";
   // On a small screen the list is the first thing you see until you open a chat.
   useEffect(() => {
@@ -420,6 +424,9 @@ export function Shell({ userId }: { userId: string }) {
     ) : (
       <Loading />
     );
+  } else if (landing && chats.data?.every((c) => c.project_id === projectId) !== true) {
+    // The chats of this project are still loading (or the list on screen is still the last project's).
+    main = <Loading />;
   } else {
     main = (
       <Landing

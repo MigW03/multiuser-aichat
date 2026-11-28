@@ -1,5 +1,5 @@
-import type { ChatSummary, DesignRef, ModelChoice, Person, ProjectMember, ProjectSummary, ProviderId, Reasoning } from "@mc/shared";
-import { isProvider, isReasoning } from "@mc/shared";
+import type { AiSideChatMode, ChatSummary, DesignRef, ModelChoice, Person, ProjectMember, ProjectSummary, ProviderId, Reasoning } from "@mc/shared";
+import { AI_SIDE_CHAT_MODES, isProvider, isReasoning } from "@mc/shared";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type DependencyList } from "react";
 import { supabase } from "./supabase.ts";
 
@@ -83,6 +83,13 @@ async function must<T>(p: PromiseLike<{ data: T | null; error: { message: string
   const { data, error } = await p;
   if (error || data === null) throw new Error(`Could not load ${what}.`);
   return data;
+}
+
+/** How the AI in the Project chat may open side chats. Any member can read it; host and admins change it. */
+export async function fetchAiSideChatMode(projectId: string): Promise<AiSideChatMode> {
+  const { data, error } = await supabase.from("projects").select("ai_side_chats").eq("id", projectId).single();
+  if (error || !data) throw new Error("Could not load this setting.");
+  return (AI_SIDE_CHAT_MODES as readonly string[]).includes(data.ai_side_chats as string) ? (data.ai_side_chats as AiSideChatMode) : "auto";
 }
 
 export const fetchProjects = () => must<ProjectSummary[]>(supabase.rpc("project_list") as never, "your projects");

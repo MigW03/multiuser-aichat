@@ -29,6 +29,7 @@ import type {
   PendingInvite,
   PluginPreview,
   ProviderId,
+  AiSideChatMode,
   SendMessageRequest,
   SendMessageResponse,
   SkillFull,
@@ -227,6 +228,10 @@ export const api = {
   compactNow: (chatId: string, body: { provider: ProviderId; model: string }) => call<{ compacted: number }>("POST", `/api/chats/${chatId}/compact`, body),
   /** Takes the newest summary card away, so the AI reads the original messages again. */
   undoCompact: (chatId: string) => call<{ ok: true }>("DELETE", `/api/chats/${chatId}/compact`),
+  /** The AI offered a side chat in the Project chat and the person said yes. Returns the new side chat. */
+  openSideChat: (messageId: string) => call<{ chatId: string }>("POST", `/api/messages/${messageId}/open-side-chat`, {}),
+  dismissSideChat: (messageId: string) => call<{ ok: true }>("POST", `/api/messages/${messageId}/dismiss-side-chat`, {}),
+  setAiSideChats: (projectId: string, mode: AiSideChatMode) => call<{ ok: true }>("PUT", `/api/projects/${projectId}/ai-side-chats`, { mode }),
   stop: (chatId: string) => call<{ stopped: boolean }>("POST", `/api/chats/${chatId}/stop`, {}),
   /** Changes the words of a message you wrote. With `regenerate` the AI answers the edited message again. */
   editMessage: (messageId: string, body: EditMessageRequest) => call<EditMessageResponse>("PATCH", `/api/messages/${messageId}`, body),

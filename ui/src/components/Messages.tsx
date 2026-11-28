@@ -1,4 +1,4 @@
-import { answerPreview, canEditMessage, designChipLabel, designName, findPreviewUrls, IMAGE_ONLY_TEXT, answerOf, isRegenerated, isDesignPath, isLocalProvider, isPlanProvider, isProjectDesignPath, modelName, parseDesignMarker, PROVIDER_BILLING_URLS, PROVIDER_LABELS, previewLabel, type ChatMessage, type DesignRef } from "@mc/shared";
+import { answerPreview, canEditMessage, designChipLabel, designName, findPreviewUrls, IMAGE_ONLY_TEXT, answerOf, isRegenerated, isDesignPath, isLocalProvider, isPlanProvider, isProjectDesignPath, modelName, parseDesignMarker, PROVIDER_BILLING_URLS, PROVIDER_LABELS, previewLabel, type ChatMessage, type ChatSummary, type DesignRef } from "@mc/shared";
 import { Code2, Copy, CornerUpLeft, File, FilePen, FileText, Monitor, MoreHorizontal, Pencil, Plug, RotateCcw, Shapes, Sparkles, X } from "lucide-react";
 import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AppContext } from "../data.tsx";
@@ -18,6 +18,8 @@ import { MessageSheet } from "./MessageSheet.tsx";
 import { PictureGrid } from "./Pictures.tsx";
 import { Avatar, Button, AiAvatar, ICON_SM, Menu, STROKE } from "./kit.tsx";
 import { CompactCard } from "./CompactCard.tsx";
+import { SideChatCard } from "./SideChatCard.tsx";
+import { isHiddenSideChat } from "../lib/sideChat.ts";
 import { compactBoundary, cutLineBefore, isCompacting, isHiddenCompact, newestCompact } from "../lib/compactCard.ts";
 import { ANSWER_ATTR, SelectionRespond } from "./SelectionRespond.tsx";
 import type { Proposal } from "./useChatRoom.ts";
@@ -55,6 +57,9 @@ export type MessageListProps = {
   /** A click in an answer's generated UI drafts a reply to that answer. */
   onDraft?: (m: ChatMessage, text: string) => void;
   emptyState: ReactNode;
+  /** The project and its chats, so a side chat's card can show where that chat stands and open it. */
+  projectId?: string;
+  sideChats?: ChatSummary[];
   /** May this person take the newest summary card away (host or admin; the creator in a chat of their own)? */
   canUndoCompact?: boolean;
   onUndoCompact?: () => void;
@@ -134,7 +139,7 @@ export function MessageList(props: MessageListProps) {
   const boundary = compactBoundary(card);
   const compacting = isCompacting(messages);
   const cutId = useMemo(() => (compacting ? null : cutLineBefore(messages, boundary)), [messages, boundary, compacting]);
-  const latestAnswerId = useMemo(() => [...messages].reverse().find((m) => m.role === "assistant" && m.kind !== "summary_request" && m.kind !== "compact" && (m.status === "done" || m.status === "error"))?.id, [messages]);
+  const latestAnswerId = useMemo(() => [...messages].reverse().find((m) => m.role === "assistant" && m.kind !== "summary_request" && m.kind !== "compact" && m.kind !== "side_chat" && m.kind !== "report" && (m.status === "done" || m.status === "error"))?.id, [messages]);
   // A new finished answer (done, failed or stopped) unlocks a design the AI locked for this chat.
   const seenAnswer = useRef(latestAnswerId);
   useEffect(() => {
@@ -151,10 +156,10 @@ export function MessageList(props: MessageListProps) {
   const lastKeylessOwn = useMemo(() => [...messages].reverse().find((m) => m.author_id === meId && m.skip_reason === "no_key")?.id, [messages, meId]);
   const firstUnread = useMemo(() => {
     if (readSeq === null) return null;
-    return messages.find((m) => m.seq > readSeq && m.seq !== OPTIMISTIC_SEQ && m.author_id !== meId && m.status !== "pending" && m.kind !== "compact") ?? null;
+    return messages.find((m) => m.seq > readSeq && m.seq !== OPTIMISTIC_SEQ && m.author_id !== meId && m.status !== "pending" && m.kind !== "compact" && m.kind !== "side_chat") ?? null;
   }, [messages, readSeq, meId]);
   const unreadCount = useMemo(
-    () => (firstUnread ? messages.filter((m) => m.seq >= firstUnread.seq && m.seq !== OPTIMISTIC_SEQ && m.author_id !== meId && m.kind !== "summary_request" && m.kind !== "compact" && m.status !== "pending").length : 0),
+    () => (firstUnread ? messages.filter((m) => m.seq >= firstUnread.seq && m.seq !== OPTIMISTIC_SEQ && m.author_id !== meId && m.kind !== "summary_request" && m.kind !== "compact" && m.kind !== "side_chat" && m.status !== "pending").length : 0),
     [messages, firstUnread, meId],
   );
 
@@ -208,6 +213,7 @@ export function MessageList(props: MessageListProps) {
           </div>
         )}
         {messages.map((m, i) => {
+          if (isHiddenSideChat(m)) return null; // an offer the person turned down
           if (isHiddenCompact(m)) return null; // a summary that could not be written leaves nothing behind
           const prev = messages[i - 1];
           const showDay = !prev || !sameDay(prev.created_at, m.created_at);
@@ -282,6 +288,7 @@ type RowProps = MessageListProps & {
 
 function MessageRow(props: RowProps) {
   const { m } = props;
+  if (m.kind === "side_chat") return <SideChatCard m={m} meId={props.meId} names={props.names} projectId={props.projectId} sideChats={props.sideChats} />;
   if (m.kind === "compact") return <CompactCard m={m} history={!props.isNewestCard} canUndo={props.canUndoCompact === true} onUndo={() => props.onUndoCompact?.()} onCopy={(t) => props.onCopyText?.(t)} />;
   if (m.role === "assistant") return <AssistantMessage {...props} />;
   if (m.kind === "summary_request") return <SummaryRequest {...props} />;

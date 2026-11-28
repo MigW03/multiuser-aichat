@@ -327,6 +327,29 @@ messages.post("/:id/retry", rateLimit("retry", 20, 60_000), async (c) => {
   return c.json({ ok: true });
 });
 
+// The AI offered a side chat in the Project chat (mode "ask"). Only the person it was for can open it or say not now. The database
+// re-checks that, the project's mode and the caps; the side chat's first answer then runs with that person's own key.
+messages.post("/:id/open-side-chat", rateLimit("side-chat", 10, 60_000), async (c) => {
+  const id = c.req.param("id");
+  if (!uuid.safeParse(id).success) return c.json({ error: "Invalid request" }, 400);
+  const userId = c.get("userId");
+  const { data: card } = await admin.from("messages").select("id, chat_id, kind, provider").eq("id", id).maybeSingle();
+  if (!card || card.kind !== "side_chat" || !(await canAccess(userId, card.chat_id as string))) return c.json({ error: NOT_FOUND }, 404);
+  if (card.provider && !(await listKeyHints(userId)).some((k) => k.provider === card.provider)) return c.json({ error: "Add your AI key in Settings first." }, 400);
+  const { data, error } = await admin.rpc("app_start_side_chat", { p_user: userId, p_main: card.chat_id, p_source: null, p_title: null, p_brief: null, p_provider: null, p_model: null, p_reasoning: null, p_card: id });
+  if (error) return dbError(c, error);
+  const row = (Array.isArray(data) ? data[0] : data) as { chat_id?: string } | null;
+  if (!row?.chat_id) return c.json({ error: "Something went wrong" }, 500);
+  void processChatQueue(row.chat_id).catch((e) => console.error(`[run] chat ${row.chat_id}:`, e));
+  return c.json({ chatId: row.chat_id });
+});
+
+messages.post("/:id/dismiss-side-chat", rateLimit("side-chat", 10, 60_000), async (c) => {
+  if (!uuid.safeParse(c.req.param("id")).success) return c.json({ error: "Invalid request" }, 400);
+  const { error } = await admin.rpc("app_dismiss_side_chat", { p_user: c.get("userId"), p_card: c.req.param("id") });
+  return error ? dbError(c, error) : c.json({ ok: true });
+});
+
 // Changes the words of a message. Only its author can (the browser has no write access to messages), and only once the AI
 // is done with it. Pictures stay; tags stay as they were, so an edit never notifies anyone or changes who is answered.
 messages.patch("/:id", rateLimit("edit", 20, 60_000), async (c) => {

@@ -1,7 +1,7 @@
 import { COMPACT_KEEP_MESSAGES, COMPACT_MIN_MESSAGES, COMPACT_TRIGGER_CHARS } from "@mc/shared";
 import { APICallError, type ModelMessage } from "ai";
 import { ClaudeCodeError } from "./claude-code-error.ts";
-import { clip, MESSAGE_CHAR_LIMIT, type Row } from "./model-messages.ts";
+import { clip, MESSAGE_CHAR_LIMIT, sideChatNote, type Row } from "./model-messages.ts";
 import { ProviderError } from "./provider-error.ts";
 
 // Pure parts of auto compaction (see compaction.ts for the part that talks to the database and the model).
@@ -45,6 +45,10 @@ const day = (iso: string) => new Date(iso).toISOString().slice(0, 16).replace("T
 
 /** One line per message. Pictures are only counted: the summary works from words. */
 export function transcriptLine(r: Row, names: Map<string, string>): string {
+  if (r.kind === "side_chat") {
+    const note = sideChatNote(r, names);
+    return note ? `[${day(r.created_at)}] App: ${note.replace(/\s+/g, " ")}` : "";
+  }
   const who = r.role === "assistant" ? "AI" : (names.get(r.author_id ?? "") ?? "Someone");
   const pictures = r.images.length ? ` [${r.images.length} ${r.images.length === 1 ? "picture" : "pictures"} attached]` : "";
   return `[${day(r.created_at)}] ${who}: ${clip(r.content)}${pictures}`;
@@ -57,6 +61,7 @@ export function chunkTranscript(rows: Row[], names: Map<string, string>, maxChar
   let used = 0;
   for (const r of rows) {
     const line = transcriptLine(r, names);
+    if (!line) continue; // an offer nobody accepted
     if (cur.length > 0 && used + line.length + 1 > maxChars) {
       chunks.push(cur.join("\n"));
       cur = [];

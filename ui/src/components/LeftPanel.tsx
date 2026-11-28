@@ -23,6 +23,7 @@ import {
   RenameDialog,
 } from "./Dialogs.tsx";
 import { ProjectTile } from "./Join.tsx";
+import { StatusDot } from "./SideChatCard.tsx";
 import { ProjectSwitcher } from "./ProjectSwitcher.tsx";
 import { McpAttentionDot, McpFlyout, useMcpStatus } from "./McpStatusMenu.tsx";
 import { NEW_CHAT_SHORTCUT, PANEL_SHORTCUT } from "../lib/shortcuts.ts";
@@ -382,6 +383,8 @@ function ChatRow({ chat, active, meId, canDelete = false, onOpen, onRename, onDe
         <span className="grow">
           <span className={`row-title truncate block ${unread > 0 && !active ? "strong" : ""} ${chat.title === DEFAULT_CHAT_TITLE ? "unnamed" : ""}`}>
             {chat.pinned && <Pin size={11} strokeWidth={2} className="pin-mark" aria-label="Pinned" />}
+            {chat.side_status && <StatusDot status={chat.side_status} />}
+            {chat.created_by_ai && <span className="ai-tag" title="Opened by the AI">AI</span>}
             {shared && <Users size={12} strokeWidth={STROKE} className="group-mark" aria-label="Shared chat" />}
             {chat.title}
           </span>

@@ -1,10 +1,11 @@
-import type { ChatMessage, ChatSummary } from "@mc/shared";
-import { ArrowUpRight, GitBranch } from "lucide-react";
+import { modelName, type ChatMessage, type ChatSummary } from "@mc/shared";
+import { ArrowUpRight, ClipboardCheck, GitBranch } from "lucide-react";
 import { useState } from "react";
 import { api } from "../api.ts";
 import { notifyChanged } from "../data.tsx";
 import { briefPreview, isSideChatNote, isSideChatOffer, keyOwner, SIDE_STATUS_LABEL, sideCardStatus } from "../lib/sideChat.ts";
 import { navigate } from "../lib/router.ts";
+import { Markdown } from "./Markdown.tsx";
 import { Button, ICON_SM, STROKE, useToast } from "./kit.tsx";
 
 /** A small coloured dot for where a side chat stands. */
@@ -113,6 +114,64 @@ export function SideChatCard({ m, meId, names, projectId, sideChats }: { m: Chat
         )}
       </div>
       <p className="small muted">Opened by the AI for {owner} · uses {owner}'s key</p>
+    </div>
+  );
+}
+
+/**
+ * What a side chat reported, as a card. In the Project chat it is the report itself: what was decided and made, which side chat it
+ * came from, and whose key the AI used. Inside the side chat it is the confirmation that the report was sent.
+ * The AI wrote it from the side chat and may have missed things; the card says so.
+ */
+export function ReportCard({ m, meId: _meId, names, projectId, sideChats, inProjectChat }: { m: ChatMessage; meId: string; names: Map<string, string>; projectId: string | undefined; sideChats: ChatSummary[] | undefined; inProjectChat: boolean }) {
+  const [open, setOpen] = useState(false);
+  const owner = keyOwner(m, names);
+  const title = m.meta.title ?? "Side chat";
+
+  if (!inProjectChat) {
+    return (
+      <div className="side-card note">
+        <div className="side-head">
+          <ClipboardCheck size={ICON_SM} strokeWidth={STROKE} aria-hidden />
+          <span className="grow small">
+            <b>Reported to the Project chat</b>
+          </span>
+          <Button size="sm" variant="ghost" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+            {open ? "Hide report" : "Show report"}
+          </Button>
+          {projectId && (
+            <Button size="sm" variant="ghost" onClick={() => navigate({ name: "project", projectId, chatId: null })}>
+              View Project chat
+            </Button>
+          )}
+        </div>
+        {open && <Markdown text={m.content} />}
+      </div>
+    );
+  }
+
+  const chat = m.meta.chat_id ? sideChats?.find((c) => c.id === m.meta.chat_id) : undefined;
+  return (
+    <div className="side-card report">
+      <div className="side-head">
+        <ClipboardCheck size={ICON_SM} strokeWidth={STROKE} aria-hidden />
+        <span className="grow small truncate">
+          <b>Report from side chat:</b> {chat?.title ?? title}
+        </span>
+        {chat && projectId ? (
+          <Button size="sm" onClick={() => navigate({ name: "project", projectId, chatId: chat.id })}>
+            Open side chat <ArrowUpRight size={ICON_SM} strokeWidth={STROKE} aria-hidden />
+          </Button>
+        ) : (
+          <span className="small muted">Side chat deleted</span>
+        )}
+      </div>
+      <div className="side-report">
+        <Markdown text={m.content} />
+      </div>
+      <p className="small muted">
+        Written by the AI{m.model ? ` (${modelName(m.model)})` : ""} for {owner}, using {owner}'s key. It may miss details.
+      </p>
     </div>
   );
 }

@@ -18,6 +18,7 @@ const KNOWN: Record<string, [ContentfulStatusCode, string]> = {
   invalid_scope: [400, "Invalid request."],
   not_allowed: [403, "AI side chats aren't allowed here. They may be switched off in Project settings."],
   limit_person: [429, "Too many side chats were opened for this person in the last hour. Try again later."],
+  limit_report: [429, "That side chat already reported three times in the last hour."],
   limit_project: [429, "This project already has the most busy AI side chats it allows. Try again when one has finished."],
   already_member: [409, "That person is already in here."],
   project_full: [409, "This project is full. A project holds up to 10 people, pending invites included."],

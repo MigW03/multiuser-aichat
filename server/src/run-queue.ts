@@ -37,7 +37,7 @@ import { supabaseLinkStore } from "./supabase-links.ts";
 import { vercelLinkStore } from "./vercel-links.ts";
 import { NOTES_LISTED, NOTE_PREVIEW_CHARS, noteInstructions, noteTools, type NoteStore } from "./notes-tools.ts";
 import { mcpRelay } from "./mcp.ts";
-import { sideChatInstructions, sideChatTools, type SideChatStore } from "./side-chats.ts";
+import { reportInstructions, reportTools, sideChatInstructions, sideChatTools, type ReportStore, type SideChatStore } from "./side-chats.ts";
 import { activeSkills, pickTyped, skillMenuInstructions, skillTools, typedSkillInstructions } from "./skills.ts";
 import { remoteMcp } from "./mcp-servers.ts";
 import { folderAccess, hub } from "./folders.ts";
@@ -157,6 +157,20 @@ function sideChatsFor(db: Admin, mainChatId: string, userId: string, sourceMessa
     },
     async propose(title, brief) {
       const { error } = await db.rpc("app_propose_side_chat", args(title, brief));
+      return error ? { ok: false, code: error.message.trim() } : { ok: true };
+    },
+  };
+}
+
+/**
+ * The report a side chat sends to its Project chat. The database function takes the side chat and the person from here, finds
+ * the Project chat itself, and writes the card there, the confirmation here, and how far this chat had got.
+ */
+function reportsFor(db: Admin, sideChatId: string, userId: string, run: () => { provider: ProviderId | null; model: string }): ReportStore {
+  return {
+    async report(content) {
+      const r = run();
+      const { error } = await db.rpc("app_report_to_main", { p_user: userId, p_chat: sideChatId, p_content: content, p_provider: r.provider, p_model: r.model });
       return error ? { ok: false, code: error.message.trim() } : { ok: true };
     },
   };
@@ -343,6 +357,8 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
     let noting: ToolSet | null = null;
     /** The Project chat only: the AI's tool for opening a side chat (and the project's mode). */
     let sideChatting: ToolSet | null = null;
+    /** A side chat the AI opened: its tool for reporting back to the Project chat. */
+    let reporting: ToolSet | null = null;
     let sideChatMode: Exclude<AiSideChatMode, "off"> | null = null;
     /** The project's designs, in any project chat (they belong to the project, not to a folder). */
     let designing: ReturnType<typeof designTools> | null = null;
@@ -386,7 +402,7 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
         .from("messages")
         .select(ROW_COLUMNS)
         .eq("chat_id", chatId)
-        .in("kind", ["message", "summary", "side_chat"])
+        .in("kind", ["message", "summary", "side_chat", "report"])
         .in("status", ["done", "processing"])
         .order("seq", { ascending: false })
         .limit(HISTORY_LIMIT);
@@ -408,7 +424,7 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
       if (card) messages = withSummaryBlock(messages, card.content);
 
       // A project chat can read the project's shared folder, if one is shared. The check is the asker's own membership.
-      const { data: chatRow } = await db.from("chats").select("project_id, is_main").eq("id", chatId).maybeSingle();
+      const { data: chatRow } = await db.from("chats").select("project_id, is_main, parent_chat_id").eq("id", chatId).maybeSingle();
       const projectId = (chatRow?.project_id as string | null | undefined) ?? null;
       // The asker's own skills (and the project's, in a project chat). Read for each answer, so a switched-off skill stops at once.
       const skills = await activeSkills(db, authorId, projectId);
@@ -433,6 +449,8 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
             sideChatting = sideChatTools(sideChatsFor(db, chatId, authorId, batchIds[batchIds.length - 1] ?? null, () => ({ provider, model: runModel, reasoning: smart ? null : reasoning })), mode);
             sideChatMode = mode;
           }
+        } else if (chatRow?.parent_chat_id) {
+          reporting = reportTools(reportsFor(db, chatId, authorId, () => ({ provider, model: runModel })));
         }
         // Designs are saved without approval (the server accepts only inert HTML in them). Drafting one takes several
         // steps, so these runs get the longer lock too.
@@ -529,11 +547,11 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
           streamError = error;
         },
         model,
-        instructions: `${instructions}${folder ? `\n\n${folderInstructions(folderName, withTools, folder.caps.edit, folder.caps.git, folder.caps.exec, folder.editState)}` : ""}${projectRules ? `\n\n${projectRules}` : ""}${typedSkills ? `\n\n${typedSkills}` : ""}${withTools && skilling ? `\n\n${skillMenu}` : ""}${withTools && designing ? `\n\n${designInstructions()}` : ""}${withTools && attaching ? `\n\n${attachmentInstructions()}` : ""}${designsOff ? `\n\n${designsOffInstructions()}` : ""}${withTools && connected ? `\n\n${mcpInstructions(connected.state, asker)}` : ""}${withTools && noting ? `\n\n${noteInstructions}` : ""}${withTools && sideChatting && sideChatMode ? `\n\n${sideChatInstructions(sideChatMode)}` : ""}${withTools && panelling ? `\n\n${panelInstructions(asker, panelLinks)}` : ""}${panelsOff ? `\n\n${panelsOffInstructions(asker)}` : ""}`,
+        instructions: `${instructions}${folder ? `\n\n${folderInstructions(folderName, withTools, folder.caps.edit, folder.caps.git, folder.caps.exec, folder.editState)}` : ""}${projectRules ? `\n\n${projectRules}` : ""}${typedSkills ? `\n\n${typedSkills}` : ""}${withTools && skilling ? `\n\n${skillMenu}` : ""}${withTools && designing ? `\n\n${designInstructions()}` : ""}${withTools && attaching ? `\n\n${attachmentInstructions()}` : ""}${designsOff ? `\n\n${designsOffInstructions()}` : ""}${withTools && connected ? `\n\n${mcpInstructions(connected.state, asker)}` : ""}${withTools && noting ? `\n\n${noteInstructions}` : ""}${withTools && reporting ? `\n\n${reportInstructions}` : ""}${withTools && sideChatting && sideChatMode ? `\n\n${sideChatInstructions(sideChatMode)}` : ""}${withTools && panelling ? `\n\n${panelInstructions(asker, panelLinks)}` : ""}${panelsOff ? `\n\n${panelsOffInstructions(asker)}` : ""}`,
         messages,
         ...thinking,
         ...(Object.keys(providerOptions).length ? { providerOptions } : {}),
-        ...(withTools && (folder || connected || noting || designing || panelling || skilling || attaching || sideChatting) ? { tools: { ...connected?.tools, ...folder?.tools, ...designing, ...attaching?.tools, ...noting, ...sideChatting, ...panelling, ...skilling }, stopWhen: stepCountIs(FOLDER_MAX_STEPS_EDIT) } : {}),
+        ...(withTools && (folder || connected || noting || designing || panelling || skilling || attaching || sideChatting || reporting) ? { tools: { ...connected?.tools, ...folder?.tools, ...designing, ...attaching?.tools, ...noting, ...sideChatting, ...reporting, ...panelling, ...skilling }, stopWhen: stepCountIs(FOLDER_MAX_STEPS_EDIT) } : {}),
         abortSignal: controller.signal,
         timeout: { totalMs: (runSeconds - 30) * 1000 },
       });
@@ -560,7 +578,7 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
     let streamError = await attempt(true);
     // Some connections refuse tools (a model without tool support, or a ChatGPT plan backend that changed). Rather than
     // fail the answer, answer once more without the folder, and say why.
-    if (streamError && (folder || connected || noting || designing || panelling || skilling || sideChatting) && !text && !controller.signal.aborted && APICallError.isInstance(streamError) && [400, 404, 422].includes(streamError.statusCode ?? 0)) {
+    if (streamError && (folder || connected || noting || designing || panelling || skilling || sideChatting || reporting) && !text && !controller.signal.aborted && APICallError.isInstance(streamError) && [400, 404, 422].includes(streamError.statusCode ?? 0)) {
       console.error(`[run] chat ${chatId}: tools refused, answering without the shared folder and connected tools (${streamError.statusCode})`);
       streamError = await attempt(false);
       if (!streamError) {

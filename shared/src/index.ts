@@ -181,8 +181,9 @@ export type MessageMeta = {
   chat_id?: string;
   title?: string;
   /** side_chat: where the card is. `proposed`: the AI offered it and waits for the person it was for. `dismissed`: they said not now.
-   *  `origin`: the first note inside the side chat. Reports and the other cards use working | open | reported. */
-  status?: "proposed" | "dismissed" | "origin" | "working" | "open" | "reported";
+   *  `origin`: the first note inside the side chat. A `report` in the Project chat is `reported`; its confirmation inside the
+   *  side chat is `sent`. The other cards use working | open | reported. */
+  status?: "proposed" | "dismissed" | "origin" | "working" | "open" | "reported" | "sent";
   /** Whose AI key pays for the side chat (the person who was asking when the AI opened it). */
   paid_by?: string;
   /** The message in the Project chat that led to the side chat. */

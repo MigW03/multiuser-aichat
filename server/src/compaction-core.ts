@@ -45,7 +45,7 @@ const day = (iso: string) => new Date(iso).toISOString().slice(0, 16).replace("T
 
 /** One line per message. Pictures are only counted: the summary works from words. */
 export function transcriptLine(r: Row, names: Map<string, string>): string {
-  if (r.kind === "side_chat") {
+  if (r.kind === "side_chat" || r.kind === "report") {
     const note = sideChatNote(r, names);
     return note ? `[${day(r.created_at)}] App: ${note.replace(/\s+/g, " ")}` : "";
   }

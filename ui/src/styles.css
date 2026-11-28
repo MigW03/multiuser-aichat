@@ -446,6 +446,8 @@ h1, h2, h3, p { margin: 0; }
 .side-brief { color: var(--muted-fg); white-space: pre-wrap; overflow-wrap: anywhere; }
 .side-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .side-status { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.side-card.report { border-color: var(--p); }
+.side-report { padding: 2px 2px 0; }
 .status-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; display: inline-block; background: var(--muted-fg); }
 .status-dot.working { background: var(--online); animation: status-pulse 1.4s ease-in-out infinite; }
 .status-dot.reported { background: var(--p); }

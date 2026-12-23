@@ -53,6 +53,7 @@ import type { McpCallOptions, McpRequest } from "./mcp-relay.ts";
 import { chatgptProviderOptions } from "./chatgpt.ts";
 import { ClaudeCodeError } from "./claude-code-error.ts";
 import { COMPACT_LOCK_SECONDS, compactChat, newestCard, type Payer } from "./compaction.ts";
+import { secondLookAtReport } from "./second-look.ts";
 import { afterCard, withSummaryBlock } from "./compaction-core.ts";
 import { getUserKey } from "./keys.ts";
 import { newestPictureIds, promptName, said, toModelMessages, transcriptText, withinBudget, type Row } from "./model-messages.ts";
@@ -124,6 +125,8 @@ export async function processChatQueue(chatId: string): Promise<void> {
       for (;;) {
         const run = await runOnce(admin, chatId);
         if (!run) break;
+        // It reported to the Project chat: what people decided here and nobody saved goes to Context. Nothing waits for it.
+        if (run.payer && run.reportId) secondLookAtReport(admin, { chatId, reportId: run.reportId, payer: run.payer });
         // Still inside the chat's lock: a chat that has grown long is condensed before the next answer is written.
         if (run.payer) await compactAfterAnswer(chatId, run.payer);
       }
@@ -174,11 +177,12 @@ function sideChatsFor(db: Admin, mainChatId: string, userId: string, sourceMessa
  * The report a side chat sends to its Project chat. The database function takes the side chat and the person from here, finds
  * the Project chat itself, and writes the card there, the confirmation here, and how far this chat had got.
  */
-function reportsFor(db: Admin, sideChatId: string, userId: string, run: () => { provider: ProviderId | null; model: string }): ReportStore {
+function reportsFor(db: Admin, sideChatId: string, userId: string, run: () => { provider: ProviderId | null; model: string }, sent: (reportId: string) => void): ReportStore {
   return {
     async report(content) {
       const r = run();
-      const { error } = await db.rpc("app_report_to_main", { p_user: userId, p_chat: sideChatId, p_content: content, p_provider: r.provider, p_model: r.model });
+      const { data, error } = await db.rpc("app_report_to_main", { p_user: userId, p_chat: sideChatId, p_content: content, p_provider: r.provider, p_model: r.model });
+      if (typeof data === "string") sent(data);
       return error ? { ok: false, code: error.message.trim() } : { ok: true };
     },
   };
@@ -252,8 +256,9 @@ type Pending = {
   meta: MessageMeta;
 };
 
-/** What a finished run tells the queue. `payer`: set when an answer was written, so the chat may be condensed with the same key and model. */
-type RunDone = { payer: Payer | null };
+/** What a finished run tells the queue. `payer`: set when an answer was written, so the chat may be condensed with the same key and model.
+ *  `reportId`: the report this answer sent to the Project chat. */
+type RunDone = { payer: Payer | null; reportId: string | null };
 
 /** Returns false when there was nothing to do. */
 async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
@@ -320,6 +325,7 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
   /** The model that wrote the answer (with Auto, the one that was chosen), once it is known. */
   let usedModel: string | null = null;
   let answered = false;
+  let reportId: string | null = null;
   try {
     const { data: members } = await db.rpc("app_chat_people", { p_chat_id: chatId });
     const names = new Map<string, string>(((members ?? []) as { id: string; display_name: string }[]).map((m) => [m.id, promptName(m.display_name)]));
@@ -478,7 +484,7 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
             sideChatMode = mode;
           }
         } else if (chatRow?.parent_chat_id) {
-          reporting = reportTools(reportsFor(db, chatId, authorId, () => ({ provider, model: runModel })));
+          reporting = reportTools(reportsFor(db, chatId, authorId, () => ({ provider, model: runModel }), (id) => (reportId = id)));
         }
         // Designs are saved without approval (the server accepts only inert HTML in them). Drafting one takes several
         // steps, so these runs get the longer lock too.
@@ -655,7 +661,7 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
     for (const path of designs.paths) void designAi(designs.projectId, { path, state: "done", by: authorId ?? "", chatId });
     await db.removeChannel(channel);
   }
-  return { payer: answered && !summary && authorId && provider && usedModel ? { userId: authorId, provider, model: usedModel } : null };
+  return { payer: answered && !summary && authorId && provider && usedModel ? { userId: authorId, provider, model: usedModel } : null, reportId };
 }
 
 /** The models Auto may choose from for this asker. Auto works only when the asker switched Smart model selection on, with a big enough set. */

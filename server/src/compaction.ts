@@ -1,6 +1,4 @@
-import { COMPACT_KEEP_MESSAGES, COMPACT_MIN_MESSAGES, type MessageMeta, type ProviderId } from "@mc/shared";
-import { streamText } from "ai";
-import { chatgptProviderOptions } from "./chatgpt.ts";
+import { COMPACT_KEEP_MESSAGES, COMPACT_MIN_MESSAGES, type MessageMeta } from "@mc/shared";
 import {
   chunkTranscript,
   COMPACT_INSTRUCTIONS,
@@ -15,7 +13,8 @@ import {
 } from "./compaction-core.ts";
 import { getUserKey } from "./keys.ts";
 import { promptName, type Row } from "./model-messages.ts";
-import { languageModel } from "./providers.ts";
+import { oneCall, type Payer } from "./one-call.ts";
+import { secondLookAtCard } from "./second-look.ts";
 import type { Admin } from "./supabase.ts";
 
 // Auto compaction. When the AI's view of a chat (the newest card plus the messages after it) grows past the trigger, the
@@ -33,8 +32,8 @@ const CALL_TIMEOUT_MS = 90_000;
 const RETRY_AFTER_MS = 10 * 60_000;
 const failedAt = new Map<string, number>();
 
-/** Who pays: the person whose answer just finished (or who clicked "Compact now"), with the model that answer used. */
-export type Payer = { userId: string; provider: ProviderId; model: string };
+// Who pays: the person whose answer just finished (or who clicked "Compact now"), with the model that answer used.
+export type { Payer } from "./one-call.ts";
 
 export type CompactOutcome =
   | { status: "done"; count: number }
@@ -94,21 +93,7 @@ async function oldestRows(db: Admin, chatId: string, toSeq: number, n: number): 
 
 /** One model call: the notes so far and the next part of the chat go in, the updated notes come out. */
 async function writeNotes(payer: Payer, apiKey: string, previous: string | null, transcript: string, signal: AbortSignal): Promise<string> {
-  let streamError: unknown = null;
-  const result = streamText({
-    model: languageModel(payer.provider, apiKey, payer.model),
-    instructions: COMPACT_INSTRUCTIONS,
-    messages: [{ role: "user", content: compactPrompt(previous, transcript) }],
-    ...(payer.provider === "chatgpt" ? { providerOptions: chatgptProviderOptions } : {}),
-    abortSignal: signal,
-    onError: ({ error }) => {
-      streamError = error;
-    },
-  });
-  let text = "";
-  for await (const part of result.fullStream) if (part.type === "text-delta") text += part.text;
-  if (streamError) throw streamError;
-  const notes = cleanSummary(text);
+  const notes = cleanSummary(await oneCall(payer, apiKey, COMPACT_INSTRUCTIONS, compactPrompt(previous, transcript), signal));
   if (!notes) throw new Error("The model returned an empty summary.");
   return notes;
 }
@@ -166,6 +151,8 @@ export async function compactChat(db: Admin, chatId: string, payer: Payer, force
     const { error: saveError } = await db.from("messages").update({ content: notes!, status: "done" }).eq("id", cardId);
     if (saveError) throw new Error(saveError.message);
     failedAt.delete(chatId);
+    // What people said in these messages and nobody saved goes to the project's Context. Beside the chat: nothing waits for it.
+    secondLookAtCard(db, { chatId, cardId, rows, names, payer });
     return { status: "done", count: rows.length };
   } catch (err) {
     failedAt.set(chatId, Date.now());

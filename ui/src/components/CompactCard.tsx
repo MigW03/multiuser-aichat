@@ -2,6 +2,7 @@ import { modelName, type ChatMessage } from "@mc/shared";
 import { Copy, FoldVertical, MoreHorizontal, Undo2 } from "lucide-react";
 import { useState } from "react";
 import { compactRange } from "../lib/compactCard.ts";
+import { SavedLines } from "./ContextUi.tsx";
 import { EggLoader } from "./EggLoader.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { Button, ICON_SM, IconButton, Menu, STROKE } from "./kit.tsx";
@@ -54,6 +55,7 @@ export function CompactCard({ m, history, canUndo, onUndo, onCopy }: { m: ChatMe
           <p className="small muted">Written by AI. May miss details. Original messages are still above.</p>
         </div>
       )}
+      {!!m.meta.context?.length && <SavedLines messageId={m.id} saves={m.meta.context} />}
     </div>
   );
 }

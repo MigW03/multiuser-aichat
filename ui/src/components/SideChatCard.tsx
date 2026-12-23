@@ -5,6 +5,7 @@ import { api } from "../api.ts";
 import { notifyChanged } from "../data.tsx";
 import { briefPreview, isSideChatNote, isSideChatOffer, keyOwner, SIDE_STATUS_LABEL, sideCardStatus } from "../lib/sideChat.ts";
 import { navigate } from "../lib/router.ts";
+import { SavedLines } from "./ContextUi.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { Button, ICON_SM, STROKE, useToast } from "./kit.tsx";
 
@@ -172,6 +173,7 @@ export function ReportCard({ m, meId: _meId, names, projectId, sideChats, inProj
       <p className="small muted">
         Written by the AI{m.model ? ` (${modelName(m.model)})` : ""} for {owner}, using {owner}'s key. It may miss details.
       </p>
+      {!!m.meta.context?.length && <SavedLines messageId={m.id} saves={m.meta.context} />}
     </div>
   );
 }

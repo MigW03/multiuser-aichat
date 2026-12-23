@@ -93,7 +93,7 @@ If earlier notes are given, update them: keep what still matters, fold in the ne
 Stay under 1,500 words.`;
 
 /** Text that could close the data block it sits in is defused. */
-const defuse = (text: string, tag: string) => text.replace(new RegExp(`</?\\s*${tag}\\s*>`, "gi"), (m) => `[${m.slice(1, -1).trim()}]`);
+export const defuse = (text: string, tag: string) => text.replace(new RegExp(`</?\\s*${tag}\\s*>`, "gi"), (m) => `[${m.slice(1, -1).trim()}]`);
 
 /** What one model call is given: the notes so far (if any) and the next part of the chat. */
 export function compactPrompt(previous: string | null, transcript: string): string {

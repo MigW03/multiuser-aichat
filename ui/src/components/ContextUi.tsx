@@ -1,10 +1,11 @@
-import { CONTEXT_LIMITS, contextUrl, PROJECT_SPEC, PROJECT_SPEC_TEMPLATE, specName, type ContextContent, type ContextFile, type ContextVersion, type ProjectSummary } from "@mc/shared";
+import { CONTEXT_LIMITS, contextUrl, merge3, mergedText, movedCursor, PROJECT_SPEC, PROJECT_SPEC_TEMPLATE, specName, type ContextContent, type ContextFile, type ContextSave, type ContextVersion, type Merge, type Pick, type ProjectSummary } from "@mc/shared";
 import { ChevronLeft, Download, ExternalLink, FileText, FileUp, Image as ImageIcon, Link2, MoreHorizontal, Pencil, Plus, Trash2, Upload, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { api, ApiRequestError } from "../api.ts";
 import { fetchProjectMembers, notifyChanged, useApp, useLive } from "../data.tsx";
 import { groupContext, sourceLine, specDraft, type SpecDraft } from "../lib/contextFiles.ts";
-import { merge3, mergedText, movedCursor, type Merge, type Pick } from "../lib/merge3.ts";
+import { findSecret } from "../lib/secrets.ts";
+import { sendInOpenChat } from "../lib/designBus.ts";
 import { listTime } from "../lib/time.ts";
 import { supabase } from "../supabase.ts";
 import { ConfirmDialog, RenameDialog } from "./Dialogs.tsx";
@@ -449,7 +450,38 @@ export function ContextPanel({ project, fileId, onClose }: { project: ProjectSum
           <FileContent projectId={project.id} file={file} content={content} onEdit={() => setDraft({ text: content.body, base: content.version, baseText: content.body })} />
         </div>
       )}
+      {file && content && !draft && !history && <AskBox file={file} onSent={onClose} />}
     </section>
+  );
+}
+
+/** Asks the AI about this file, in the chat behind it. Sending goes back to that chat, where the answer comes. */
+function AskBox({ file, onSent }: { file: ContextFile; onSent: () => void }) {
+  const { keys } = useApp();
+  const toast = useToast();
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  if (!keys?.length) return null;
+  return (
+    <form
+      className="context-ask"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        const words = text.trim();
+        if (!words || busy) return;
+        const secret = findSecret(words);
+        if (secret) return toast.push(`This looks like it has a ${secret.kind} in it, so it was not sent.`, "error");
+        setBusy(true);
+        const ok = await sendInOpenChat(`About \`${file.name}\` in Context: ${words}`);
+        setBusy(false);
+        if (ok) onSent();
+      }}
+    >
+      <TextInput value={text} maxLength={2000} aria-label={`Ask the AI about ${file.name}`} placeholder={file.kind === "spec" ? "Ask the AI, or tell it what to change here" : "Ask the AI about this"} onChange={(e) => setText(e.target.value)} />
+      <Button type="submit" busy={busy} disabled={!text.trim()}>
+        Send
+      </Button>
+    </form>
   );
 }
 
@@ -799,5 +831,146 @@ export function ContextDropOverlay() {
       <b>Drop to add to Context</b>
       <span>Uploaded, so everyone in the project can open them</span>
     </div>
+  );
+}
+
+// ------------------------------------------------------------------ in the chat
+
+/** Under an answer: what the AI saved to Context, for everyone in the chat, with Undo. */
+export function SavedLines({ messageId, saves }: { messageId: string; saves: readonly ContextSave[] }) {
+  return (
+    <div className="context-saves small muted">
+      {saves.map((s, i) => (
+        <SavedLine key={`${s.id}:${i}`} messageId={messageId} save={s} />
+      ))}
+    </div>
+  );
+}
+
+function SavedLine({ messageId, save }: { messageId: string; save: ContextSave }) {
+  const { context } = useApp();
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const [undone, setUndone] = useState(false);
+  const more = (save.c ?? 1) - 1;
+  if (save.u || undone) {
+    return (
+      <div>
+        Taken back from Context, {save.n}
+        {save.t && (
+          <>
+            : <s>{save.t}</s>
+          </>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div>
+      {save.was ? "Changed in" : "Saved to"} Context, {save.n}:{" "}
+      {save.was && (
+        <>
+          <s>{save.was}</s>{" "}
+        </>
+      )}
+      <button type="button" className="context-link" onClick={() => context.open(save.id)}>
+        {save.t || (save.was ? "removed" : "open")}
+      </button>
+      {more > 0 && ` and ${more} more`} ·{" "}
+      <button
+        type="button"
+        className="context-link"
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          try {
+            await api.undoContext(messageId, save.id);
+            setUndone(true);
+            notifyChanged();
+          } catch (e) {
+            toast.push(messageOf(e), "error");
+          }
+          setBusy(false);
+        }}
+      >
+        Undo
+      </button>
+    </div>
+  );
+}
+
+/** A message's words into a spec: at the end of one there is, or in a new one. */
+export function SaveToContextDialog({ project, text: initial, onClose }: { project: ProjectSummary; text: string; onClose: () => void }) {
+  const toast = useToast();
+  const files = useContextFiles(project.id);
+  const specs = useMemo(() => groupContext(files.data ?? []).specs, [files.data]);
+  const [picked, setPicked] = useState<string | null>(null);
+  const [name, setName] = useState("");
+  const [text, setText] = useState(initial.slice(0, CONTEXT_LIMITS.specChars));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const target = picked ?? specs[0]?.id ?? "";
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    const words = text.trim();
+    if (!words) return setError("There is no text to save.");
+    if (!target && !specName(name)) return setError("Enter a name for the new file.");
+    setBusy(true);
+    setError(null);
+    try {
+      let saved = specs.find((f) => f.id === target)?.name ?? "";
+      if (!target) saved = (await api.contextAddSpec(project.id, { name, body: `${words}\n` })).name;
+      else {
+        for (let tries = 0; ; tries++) {
+          const now = await api.contextRead(project.id, target);
+          const body = now.body.trimEnd();
+          try {
+            await api.contextSave(project.id, target, `${body}${body ? "\n\n" : ""}${words}\n`, now.version);
+            break;
+          } catch (err) {
+            if (!(err instanceof ApiRequestError && err.code === "stale") || tries >= 3) throw err;
+          }
+        }
+      }
+      notifyChanged();
+      toast.push(`Saved to Context, ${saved}`);
+      onClose();
+    } catch (err) {
+      setError(messageOf(err));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog title="Save to Context" onClose={onClose}>
+      <form className="col" style={{ gap: 16 }} onSubmit={submit}>
+        <Field label="Text" htmlFor="context-save-text">
+          <textarea id="context-save-text" className="input context-save-text" rows={6} value={text} maxLength={CONTEXT_LIMITS.specChars} onChange={(e) => setText(e.target.value)} data-autofocus />
+        </Field>
+        <Field label="File" htmlFor="context-save-file">
+          <select id="context-save-file" className="input" value={target} onChange={(e) => setPicked(e.target.value)}>
+            {specs.map((f) => (
+              <option key={f.id} value={f.id}>
+                {f.name}
+              </option>
+            ))}
+            <option value="">New file…</option>
+          </select>
+        </Field>
+        {!target && (
+          <Field label="Name" htmlFor="context-save-name">
+            <TextInput id="context-save-name" value={name} maxLength={CONTEXT_LIMITS.nameChars} placeholder="Payment rules" onChange={(e) => setName(e.target.value)} />
+          </Field>
+        )}
+        <ErrorLine>{error}</ErrorLine>
+        <div className="dialog-actions">
+          <Button onClick={onClose}>Cancel</Button>
+          <Button type="submit" variant="primary" busy={busy} disabled={files.data === undefined}>
+            Save
+          </Button>
+        </div>
+      </form>
+    </Dialog>
   );
 }

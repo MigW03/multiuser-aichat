@@ -8,9 +8,12 @@ import { claimImages, imagePathsOfChats, releaseImages, removeImageFiles, signed
 import { listKeyHints } from "../keys.ts";
 import { decideEdit, EDIT_WAIT, type EditAnswer, type EditTarget } from "../message-edit.ts";
 import { COMPACT_LOCK_SECONDS, compactChat } from "../compaction.ts";
+import { ContextError, createProjectContext } from "../project-context.ts";
 import { processChatQueue, stopRun } from "../run-queue.ts";
 import { admin } from "../supabase.ts";
 import { createInviteFor, listInvitesFor } from "./invites.ts";
+
+const projectContext = createProjectContext();
 
 export const chats = new Hono<AuthVars>();
 export const messages = new Hono<AuthVars>();
@@ -347,6 +350,35 @@ messages.post("/:id/open-side-chat", rateLimit("side-chat", 10, 60_000), async (
 messages.post("/:id/dismiss-side-chat", rateLimit("side-chat", 10, 60_000), async (c) => {
   if (!uuid.safeParse(c.req.param("id")).success) return c.json({ error: "Invalid request" }, 400);
   const { error } = await admin.rpc("app_dismiss_side_chat", { p_user: c.get("userId"), p_card: c.req.param("id") });
+  return error ? dbError(c, error) : c.json({ ok: true });
+});
+
+// Takes back what the AI saved to the project's Context in one answer: one file of it. Any member may, as with any edit there. What
+// was saved is read from the message (which only the server writes), never from the request.
+const undoBody = z.object({ file: z.uuid() });
+messages.post("/:id/undo-context", rateLimit("undo-context", 30, 60_000), async (c) => {
+  const id = c.req.param("id");
+  const parsed = undoBody.safeParse(await c.req.json().catch(() => null));
+  if (!uuid.safeParse(id).success || !parsed.success) return c.json({ error: "Invalid request" }, 400);
+  const userId = c.get("userId");
+  const { data: row } = await admin.from("messages").select("id, chat_id, role, status, meta").eq("id", id).maybeSingle();
+  if (!row || row.role !== "assistant" || !(await canAccess(userId, row.chat_id as string))) return c.json({ error: NOT_FOUND }, 404);
+  if (row.status !== "done" && row.status !== "error") return c.json({ error: "That answer is still being written." }, 409);
+  const { data: chat } = await admin.from("chats").select("project_id").eq("id", row.chat_id).maybeSingle();
+  const projectId = chat?.project_id as string | null | undefined;
+  const meta = row.meta as MessageMeta;
+  const at = (meta.context ?? []).findIndex((s) => s.id === parsed.data.file && !s.u);
+  const save = meta.context?.[at];
+  if (!projectId || !save) return c.json({ error: NOT_FOUND }, 404);
+  try {
+    // Saves to one file that others' saves came between are separate entries; each is taken back on its own.
+    await projectContext.undoSave(userId, projectId, save.id, save.from, save.to);
+  } catch (e) {
+    if (e instanceof ContextError) return c.json({ error: e.message, code: e.code }, e.code === "not_found" ? 404 : 409);
+    console.error("[context] undo:", e instanceof Error ? e.message : "unknown error");
+    return c.json({ error: "That could not be undone. Try again in a moment." }, 502);
+  }
+  const { error } = await admin.from("messages").update({ meta: { ...meta, context: meta.context!.map((s, i) => (i === at ? { ...s, u: true } : s)) } }).eq("id", id);
   return error ? dbError(c, error) : c.json({ ok: true });
 });
 

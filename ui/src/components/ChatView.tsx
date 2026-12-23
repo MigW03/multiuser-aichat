@@ -1,4 +1,4 @@
-import { lastEditableOf, DEFAULT_CHAT_TITLE, DEFAULT_REASONING, IMAGE_ONLY_TEXT, isSmartModel, LIMITS, NOTE_LIMITS, canManagePeople, modelName, type ChatMessage, type ChatSummary, type Person, type ProjectSummary, type Reasoning, type ModelChoice } from "@mc/shared";
+import { CONTEXT_LIMITS, parseDesignMarker, lastEditableOf, DEFAULT_CHAT_TITLE, DEFAULT_REASONING, IMAGE_ONLY_TEXT, isSmartModel, LIMITS, NOTE_LIMITS, canManagePeople, modelName, type ChatMessage, type ChatSummary, type Person, type ProjectSummary, type Reasoning, type ModelChoice } from "@mc/shared";
 import { ChevronLeft, FoldVertical, Link2, Monitor, MoreHorizontal, PanelLeftOpen, Pencil, Pin, PinOff, Shapes, Sparkles, Trash2, UserPlus, Users } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api.ts";
@@ -11,6 +11,7 @@ import { useModelReasoning } from "../lib/models.ts";
 import { navigate } from "../lib/router.ts";
 import { shareBaseUrl } from "../config.ts";
 import { supabase } from "../supabase.ts";
+import { SaveToContextDialog } from "./ContextUi.tsx";
 import { Composer, type OutgoingMessage, type ReplyTarget } from "./Composer.tsx";
 import { DeleteChatDialog, RenameDialog, SummarizeDialog } from "./Dialogs.tsx";
 import { EmptyChat } from "./EmptyStates.tsx";
@@ -63,6 +64,8 @@ export function ChatView({ chat, project, chats, projects, projectPeople, projec
   const [reply, setReply] = useState<ReplyTarget | null>(null);
   const [draft, setDraft] = useState<{ text: string; key: number } | null>(null);
   const [dialog, setDialog] = useState<"rename" | "delete" | "summarize" | null>(null);
+  /** The message whose words go into the project's Context. */
+  const [toContext, setToContext] = useState<ChatMessage | null>(null);
   const [extraNames, setExtraNames] = useState<Map<string, string>>(new Map());
   const [extraAvatars, setExtraAvatars] = useState<Map<string, string | null>>(new Map());
   const asked = useRef(new Set<string>());
@@ -239,6 +242,22 @@ export function ChatView({ chat, project, chats, projects, projectPeople, projec
     }
   }
 
+  /** Files added to a message (anything but pictures) become sources in the project's Context, where everyone and the AI can read them. */
+  async function addToContext(files: File[]): Promise<string[]> {
+    const names: string[] = [];
+    for (const f of files) {
+      try {
+        if (f.size > CONTEXT_LIMITS.fileBytes) throw new Error("over 25 MB");
+        names.push((await api.contextUpload(project!.id, f)).name);
+        notifyChanged();
+      } catch (e) {
+        toast.push(`${f.name}: ${e instanceof Error ? e.message : "could not be added"}`, "error");
+      }
+    }
+    if (names.length) toast.push(`Added to Context: ${names.join(", ")}`);
+    return names;
+  }
+
   function replyTo(m: ChatMessage, quote?: string) {
     setReply({ message: m, who: m.role === "assistant" ? modelName(m.model) : (names.get(m.author_id ?? "") ?? "Someone"), ...(quote ? { quote } : {}) });
   }
@@ -366,7 +385,7 @@ export function ChatView({ chat, project, chats, projects, projectPeople, projec
         onEdit={startEdit}
         onCancelEdit={() => setEditId(null)}
         onSaveEdit={saveEdit}
-        {...(project ? { onSaveNote: (m: ChatMessage) => void saveNote(m) } : {})}
+        {...(project ? { onSaveNote: (m: ChatMessage) => void saveNote(m), onSaveContext: setToContext } : {})}
         onAddKey={openAddKey}
         onUpdateKey={() => openSettings("key")}
         onDraft={draftReply}
@@ -402,6 +421,7 @@ export function ChatView({ chat, project, chats, projects, projectPeople, projec
         status={typing ? <span className="typing-line small muted">{typing}</span> : null}
         draft={draft}
         skills={skillItems}
+        {...(project ? { onFiles: addToContext } : {})}
         {...(project && design.available
           ? {
               design: {
@@ -414,6 +434,7 @@ export function ChatView({ chat, project, chats, projects, projectPeople, projec
           : {})}
       />
 
+      {toContext && project && <SaveToContextDialog project={project} text={parseDesignMarker(toContext.content)?.rest ?? toContext.content} onClose={() => setToContext(null)} />}
       {dialog === "rename" && (
         <RenameDialog
           title="Rename chat"

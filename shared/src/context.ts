@@ -124,3 +124,20 @@ export function contextUrl(input: string): string | null {
     return null;
   }
 }
+
+/** What one answer saved to one spec, kept on the message: the line under the answer, and what Undo takes back. */
+export type ContextSave = {
+  id: string;
+  /** The file's name when it was saved. */
+  n: string;
+  /** The versions before and after. `from` 0: the AI made the file. */
+  from: number;
+  to: number;
+  /** The first line saved, and with a change what it replaced. Left out when there was no room. */
+  t?: string;
+  was?: string;
+  /** How many saves, when more than one. */
+  c?: number;
+  /** Taken back. */
+  u?: true;
+};

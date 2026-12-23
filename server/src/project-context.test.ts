@@ -33,6 +33,8 @@ function memory() {
   const db: ContextDb = {
     role: async (u, p) => roles[p]?.[u] ?? null,
     file: async (p, id) => live(p).find((r) => r.id === id) ?? null,
+    files: async (p) => live(p),
+    bodiesWith: async (files, words) => files.map((f) => ({ id: f.id, body: texts.get(f.id)!.at(-1)! })).filter((f) => words.every((w) => f.body.toLowerCase().includes(w))),
     body: async (id, v) => texts.get(id)?.[v - 1] ?? null,
     versions: async (id) => (texts.get(id) ?? []).map((_, i) => ({ version: i + 1, created_by: MEMBER, by_ai: false, created_at: "2026-12-23T00:00:00Z" })).reverse(),
     async add(_u, p, f) {

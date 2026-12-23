@@ -116,10 +116,10 @@ const normalize = (p: string) => p.split("/").filter((x) => x !== "" && x !== ".
  * object), so the sizes below are estimates on the safe side, not the text length. Changes go first (they matter
  * more) and the files get what is left.
  */
-export function fitFiles(use: FolderUse): { files?: string[]; edits?: { p: string; ok: boolean }[]; mcp?: string[]; skills?: string[]; folder_offline?: true } {
+export function fitFiles(use: FolderUse, taken = 0): { files?: string[]; edits?: { p: string; ok: boolean }[]; mcp?: string[]; skills?: string[]; folder_offline?: true } {
   const bytes = (s: string) => Buffer.byteLength(s);
   const edits: { p: string; ok: boolean }[] = [];
-  let size = 120; // keys, the offline flag and the jsonb header
+  let size = 120 + taken; // what else is on the message, keys, the offline flag and the jsonb header
   for (const e of use.edits) {
     const cost = bytes(e.p) + 28;
     if (size + cost > 520) break;

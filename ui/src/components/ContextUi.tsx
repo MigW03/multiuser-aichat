@@ -1,9 +1,10 @@
 import { CONTEXT_LIMITS, contextUrl, PROJECT_SPEC, PROJECT_SPEC_TEMPLATE, specName, type ContextContent, type ContextFile, type ContextVersion, type ProjectSummary } from "@mc/shared";
 import { ChevronLeft, Download, ExternalLink, FileText, FileUp, Image as ImageIcon, Link2, MoreHorizontal, Pencil, Plus, Trash2, Upload, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { api, ApiRequestError } from "../api.ts";
 import { fetchProjectMembers, notifyChanged, useApp, useLive } from "../data.tsx";
-import { groupContext, sourceLine, specDraft } from "../lib/contextFiles.ts";
+import { groupContext, sourceLine, specDraft, type SpecDraft } from "../lib/contextFiles.ts";
+import { merge3, mergedText, movedCursor, type Merge, type Pick } from "../lib/merge3.ts";
 import { listTime } from "../lib/time.ts";
 import { supabase } from "../supabase.ts";
 import { ConfirmDialog, RenameDialog } from "./Dialogs.tsx";
@@ -63,7 +64,7 @@ export function useContextAdd(project: ProjectSummary) {
   const startProject = async () => {
     try {
       const r = await api.contextAddSpec(project.id, { name: PROJECT_SPEC, body: PROJECT_SPEC_TEMPLATE });
-      specDraft.set(r.id, { text: PROJECT_SPEC_TEMPLATE, base: 1 });
+      specDraft.set(r.id, { text: PROJECT_SPEC_TEMPLATE, base: 1, baseText: PROJECT_SPEC_TEMPLATE });
       notifyChanged();
       context.open(r.id);
     } catch (e) {
@@ -131,7 +132,7 @@ function NewSpecDialog({ projectId, onClose }: { projectId: string; onClose: () 
     try {
       const r = await api.contextAddSpec(projectId, { name, body: "" });
       // It opens ready to type in.
-      specDraft.set(r.id, { text: "", base: 1 });
+      specDraft.set(r.id, { text: "", base: 1, baseText: "" });
       notifyChanged();
       onClose();
       context.open(r.id);
@@ -401,7 +402,7 @@ export function ContextPanel({ project, fileId, onClose }: { project: ProjectSum
           </Button>
         )}
         {spec && !draft && content && !history && (
-          <Button size="sm" onClick={() => setDraft({ text: content.body, base: content.version })}>
+          <Button size="sm" onClick={() => setDraft({ text: content.body, base: content.version, baseText: content.body })}>
             <Pencil size={ICON_SM} strokeWidth={STROKE} aria-hidden /> Edit
           </Button>
         )}
@@ -440,12 +441,12 @@ export function ContextPanel({ project, fileId, onClose }: { project: ProjectSum
           </div>
         </div>
       ) : spec && draft ? (
-        <SpecEditor projectId={project.id} file={file} draft={draft} onDraft={setDraft} />
+        <SpecEditor projectId={project.id} file={file} content={content} draft={draft} onDraft={setDraft} who={nameOf(file.updated_by)} />
       ) : spec && history ? (
         <SpecHistory projectId={project.id} file={file} nameOf={nameOf} onDone={() => setHistory(false)} />
       ) : (
         <div className="file-body">
-          <FileContent projectId={project.id} file={file} content={content} onEdit={() => setDraft({ text: content.body, base: content.version })} />
+          <FileContent projectId={project.id} file={file} content={content} onEdit={() => setDraft({ text: content.body, base: content.version, baseText: content.body })} />
         </div>
       )}
     </section>
@@ -515,30 +516,95 @@ function ContextPicture({ projectId, file }: { projectId: string; file: ContextF
   return <div className="file-state">{error ? <p className="muted">{error}</p> : url ? <img className="context-picture" src={url} alt={file.name} /> : <Spinner />}</div>;
 }
 
-/** The text of a spec, typed in place. Unsaved text is kept while the app is open. */
-function SpecEditor({ projectId, file, draft, onDraft }: { projectId: string; file: ContextFile; draft: { text: string; base: number }; onDraft: (d: { text: string; base: number } | null) => void }) {
+/**
+ * The text of a spec, typed in place. Unsaved text is kept while the app is open. When someone else (or the AI) saves the
+ * file meanwhile, their lines come into this text by themselves; only lines both changed are left for the person to pick.
+ */
+function SpecEditor({ projectId, file, content, draft, onDraft, who }: { projectId: string; file: ContextFile; content: ContextContent; draft: SpecDraft; onDraft: (d: SpecDraft | null) => void; who: string }) {
+  const { me } = useApp();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [comparing, setComparing] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => area.current?.focus(), []);
-  // Someone (or the AI) saved while this was being typed.
-  const behind = file.version !== draft.base;
+  const cursor = useRef<[number, number] | null>(null);
+  useEffect(() => area.current?.focus(), [comparing]);
 
-  async function save(base = draft.base) {
-    if (busy) return;
+  useEffect(() => {
+    if (!note) return;
+    const t = setTimeout(() => setNote(null), 8000);
+    return () => clearTimeout(t);
+  }, [note]);
+
+  const behind = content.version > draft.base;
+  const merge = useMemo(() => (behind ? merge3(draft.baseText, draft.text, content.body) : null), [behind, draft, content]);
+  const clash = merge !== null && merge.clashes > 0;
+
+  // Nothing clashes: take their lines in, with the cursor and the scroll position where they were. Not in the middle of a
+  // save: that one ends by leaving the editor, or by coming back here.
+  useLayoutEffect(() => {
+    if (!merge || merge.clashes > 0 || busy) return;
+    const el = area.current;
+    if (el && document.activeElement === el) cursor.current = [movedCursor(merge, draft.text, el.selectionStart), movedCursor(merge, draft.text, el.selectionEnd)];
+    onDraft({ text: mergedText(merge), base: content.version, baseText: content.body });
+    setComparing(false);
+    // My own save from another window, or from a moment ago, needs no word.
+    if (file.updated_by !== me.id || file.by_ai) setNote(`Changes by ${file.by_ai ? "the AI" : who} were added to your text.`);
+  });
+  useLayoutEffect(() => {
+    if (!cursor.current || !area.current) return;
+    const top = area.current.scrollTop;
+    area.current.setSelectionRange(...cursor.current);
+    area.current.scrollTop = top;
+    cursor.current = null;
+  }, [draft.text]);
+
+  async function save() {
+    if (busy || clash) return;
     setBusy(true);
     setError(null);
+    let mine = draft;
     try {
-      await api.contextSave(projectId, file.id, draft.text, base);
+      for (let tries = 0; ; tries++) {
+        try {
+          await api.contextSave(projectId, file.id, mine.text, mine.base);
+          break;
+        } catch (e) {
+          if (!(e instanceof ApiRequestError && e.code === "stale") || tries >= 3) throw e;
+          // Someone saved a moment ago. Merge with theirs and save again, unless the same lines changed.
+          const theirs = await api.contextRead(projectId, file.id);
+          const m = merge3(mine.baseText, mine.text, theirs.body);
+          if (m.clashes > 0) {
+            notifyChanged(); // the newest text comes in, and the bar below asks
+            setBusy(false);
+            return;
+          }
+          mine = { text: mergedText(m), base: theirs.version, baseText: theirs.body };
+        }
+      }
       notifyChanged();
       onDraft(null);
     } catch (e) {
-      if (e instanceof ApiRequestError && e.code === "stale") notifyChanged();
+      if (mine !== draft) onDraft(mine);
       setError(messageOf(e));
       setBusy(false);
     }
   }
 
+  if (comparing && merge && clash) {
+    return (
+      <SpecMerge
+        merge={merge}
+        who={who}
+        onBack={() => setComparing(false)}
+        onDone={(text) => {
+          onDraft({ text, base: content.version, baseText: content.body });
+          setNote(null);
+          setComparing(false);
+        }}
+      />
+    );
+  }
   return (
     <form
       className="context-editor"
@@ -550,25 +616,28 @@ function SpecEditor({ projectId, file, draft, onDraft }: { projectId: string; fi
       <textarea
         ref={area}
         value={draft.text}
+        readOnly={busy}
         maxLength={CONTEXT_LIMITS.specChars}
         aria-label={`Text of ${file.name}`}
         placeholder="Write in Markdown. ## makes a section."
         onChange={(e) => onDraft({ ...draft, text: e.target.value })}
         onKeyDown={(e) => {
-          if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !behind) {
+          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();
             void save();
           }
         }}
       />
       <div className="context-editor-foot">
-        {behind ? <span className="small grow">Someone changed this file since you started. Saving yours replaces it; the other version stays in History.</span> : <span className="grow">{error && <ErrorLine>{error}</ErrorLine>}</span>}
+        <span className="small grow" role="status">
+          {error ? <ErrorLine>{error}</ErrorLine> : clash ? `${who} changed the same lines as you.` : note && <span className="muted">{note}</span>}
+        </span>
         <Button size="sm" onClick={() => onDraft(null)}>
-          {behind ? "Discard mine" : "Cancel"}
+          {clash ? "Discard mine" : "Cancel"}
         </Button>
-        {behind ? (
-          <Button size="sm" variant="primary" busy={busy} onClick={() => void save(file.version)}>
-            Save mine
+        {clash ? (
+          <Button size="sm" variant="primary" onClick={() => setComparing(true)}>
+            Compare
           </Button>
         ) : (
           <Button size="sm" variant="primary" type="submit" busy={busy}>
@@ -577,6 +646,60 @@ function SpecEditor({ projectId, file, draft, onDraft }: { projectId: string; fi
         )}
       </div>
     </form>
+  );
+}
+
+const PICKS: { id: Pick; label: (who: string) => string }[] = [
+  { id: "theirs", label: (who) => `Keep ${who}'s` },
+  { id: "mine", label: () => "Keep mine" },
+  { id: "both", label: () => "Keep both" },
+];
+
+/** The whole text, with a choice at every place both people changed. */
+function SpecMerge({ merge, who, onBack, onDone }: { merge: Merge; who: string; onBack: () => void; onDone: (text: string) => void }) {
+  const [picks, setPicks] = useState<(Pick | undefined)[]>([]);
+  // Someone saved again while this was open: the places may be others now.
+  useEffect(() => setPicks([]), [merge]);
+  const left = merge.clashes - picks.filter(Boolean).length;
+  let n = 0;
+  return (
+    <div className="context-editor">
+      <div className="context-merge">
+        {merge.parts.map((p, i) => {
+          if (p.kind === "same") return <pre key={i}>{p.lines.join("\n") || " "}</pre>;
+          const at = n++;
+          const pick = picks[at];
+          return (
+            <section key={i} className="context-clash" aria-label={`Place ${at + 1} of ${merge.clashes}`}>
+              {(["theirs", "mine"] as const).map((side) => (
+                <div key={side} className={pick && pick !== side && pick !== "both" ? "off" : ""}>
+                  <span className="small muted">{side === "mine" ? "You" : who}</span>
+                  <pre>{p[side].join("\n") || <i className="muted">{p[side].length ? "Empty line" : "Deleted"}</i>}</pre>
+                </div>
+              ))}
+              <div className="row context-picks">
+                {PICKS.map((o) => (
+                  <Button key={o.id} size="sm" variant={pick === o.id ? "primary" : "secondary"} aria-pressed={pick === o.id} onClick={() => setPicks((cur) => Object.assign(Array(merge.clashes).fill(undefined), cur, { [at]: o.id }))}>
+                    {o.label(who)}
+                  </Button>
+                ))}
+              </div>
+            </section>
+          );
+        })}
+      </div>
+      <div className="context-editor-foot">
+        <span className="small muted grow" role="status">
+          {left > 0 ? `${left} ${left === 1 ? "place" : "places"} left to pick` : "You can still edit the text before saving."}
+        </span>
+        <Button size="sm" onClick={onBack}>
+          Back
+        </Button>
+        <Button size="sm" variant="primary" disabled={left > 0} onClick={() => onDone(mergedText(merge, picks as Pick[]))}>
+          Use this text
+        </Button>
+      </div>
+    </div>
   );
 }
 

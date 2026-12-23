@@ -20,7 +20,12 @@ export function sourceLine(f: ContextFile): string {
 }
 
 /** Text typed and not saved yet, by file. Kept while the app is open, so looking at another file or chat loses nothing. */
-export type SpecDraft = { text: string; base: number };
+export type SpecDraft = {
+  text: string;
+  /** The version this was made from, and its text: what a merge with someone else's save starts from. */
+  base: number;
+  baseText: string;
+};
 const drafts = new Map<string, SpecDraft>();
 export const specDraft = {
   get: (id: string) => drafts.get(id) ?? null,

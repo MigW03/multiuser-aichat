@@ -3,6 +3,8 @@
  * app draws from its own pieces (OpenUI Lang). Everything else stays Markdown, including code blocks in other languages.
  */
 
+import { plainCards } from "./cards.ts";
+
 export type AnswerPart = { kind: "markdown"; text: string } | { kind: "ui"; code: string; closed: boolean };
 
 const UI_LANGS = new Set(["openui-lang", "openui"]);
@@ -66,7 +68,7 @@ export function asCode(code: string): string {
 }
 
 /** An answer as one line of text for previews (a quoted reply): each generated block reads "[visual]". */
-export const answerPreview = (text: string) => splitAnswer(text).map((p) => (p.kind === "ui" ? "[visual]" : p.text)).join(" ");
+export const answerPreview = (text: string) => splitAnswer(plainCards(text)).map((p) => (p.kind === "ui" ? "[visual]" : p.text)).join(" ");
 
 /** Whether an answer has a generated-UI block (closed or still being written). */
 export const hasGeneratedUi = (text: string) => splitAnswer(text).some((p) => p.kind === "ui");

@@ -1,4 +1,4 @@
-import { answerPreview, canEditMessage, designChipLabel, designName, findPreviewUrls, IMAGE_ONLY_TEXT, answerOf, isRegenerated, isDesignPath, isLocalProvider, isPlanProvider, isProjectDesignPath, modelName, parseDesignMarker, PROVIDER_BILLING_URLS, PROVIDER_LABELS, previewLabel, type ChatMessage, type ChatSummary, type DesignRef } from "@mc/shared";
+import { answerPreview, canEditMessage, designChipLabel, designName, findPreviewUrls, IMAGE_ONLY_TEXT, answerOf, isRegenerated, isDesignPath, isLocalProvider, isPlanProvider, isProjectDesignPath, modelName, parseDesignMarker, PROVIDER_BILLING_URLS, PROVIDER_LABELS, previewLabel, splitCards, type ChatMessage, type ChatSummary, type DesignRef } from "@mc/shared";
 import { Code2, Copy, CornerUpLeft, File, FilePen, FileText, Monitor, MoreHorizontal, Pencil, Plug, RotateCcw, Shapes, Sparkles, X } from "lucide-react";
 import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AppContext } from "../data.tsx";
@@ -19,6 +19,7 @@ import { PictureGrid } from "./Pictures.tsx";
 import { Avatar, Button, AiAvatar, ICON_SM, Menu, STROKE } from "./kit.tsx";
 import { SavedLines } from "./ContextUi.tsx";
 import { CompactCard } from "./CompactCard.tsx";
+import { AnswerCards } from "./AskCards.tsx";
 import { ReportCard, SideChatCard } from "./SideChatCard.tsx";
 import { isHiddenSideChat } from "../lib/sideChat.ts";
 import { compactBoundary, cutLineBefore, isCompacting, isHiddenCompact, newestCompact } from "../lib/compactCard.ts";
@@ -53,7 +54,8 @@ export type MessageListProps = {
   onSaveEdit: (m: ChatMessage, text: string, regenerate: boolean) => Promise<void>;
   /** Present in project chats: saves a message to the project's Notes. */
   onSaveNote?: (m: ChatMessage) => void;
-  /** Project chats: put a message's words into the project's Context. */
+  /** Sends what someone answered on a card under an answer, as their reply to it. */
+  onAnswerCard?: (m: ChatMessage, content: string) => Promise<boolean>;
   onAddKey: () => void;
   onUpdateKey: () => void;
   /** A click in an answer's generated UI drafts a reply to that answer. */
@@ -547,7 +549,7 @@ function AssistantMessage(props: RowProps) {
   const forMe = m.for_user_id === meId;
   const summary = m.kind === "summary";
   const streaming = m.status === "streaming";
-  const text = streaming ? (streamingText ?? m.content) : m.content;
+  const { text, cards } = useMemo(() => splitCards(streaming ? (streamingText ?? m.content) : m.content), [streaming, streamingText, m.content]);
   const failed = m.status === "error";
   // With Auto, the name above is the model Jev chose from the person's set; "Auto" shows until it is known.
   const metaParts = [asker ? `for ${forMe ? "you" : asker}` : null, owner ? `${owner}'s key` : null, m.meta.smart_fallback ? `Smart unavailable (${m.meta.smart_fallback}), cheapest model used` : m.meta.smart ? "picked by Smart" : null, formatTime(m.created_at), props.regenerated ? "(regenerated)" : null].filter(Boolean);
@@ -579,6 +581,7 @@ function AssistantMessage(props: RowProps) {
             )}
           </div>
         )}
+        {!streaming && !failed && cards.length > 0 && <AnswerCards m={m} cards={cards} messages={props.messages} names={names} {...(props.onAnswerCard ? { onAnswer: (content: string) => props.onAnswerCard!(m, content) } : {})} />}
         {!streaming && !!m.meta.context?.length && <SavedLines messageId={m.id} saves={m.meta.context} />}
         {!streaming && !failed && <PreviewChips text={text} />}
         {!streaming && !failed && <DesignCards m={m} />}

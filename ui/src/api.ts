@@ -12,6 +12,7 @@ import type {
   FolderDesignResult,
   ChatGptPollResponse,
   ContextContent,
+  ConflictPick,
   ContextKind,
   ContextVersionList,
   ChatGptStartResponse,
@@ -190,6 +191,8 @@ export const api = {
   contextRestore: (projectId: string, id: string, version: number, baseVersion: number) => call<{ version: number }>("POST", `/api/projects/${projectId}/context/${id}/restore`, { version, baseVersion }),
   contextDownload: (projectId: string, id: string) => call<{ url: string }>("GET", `/api/projects/${projectId}/context/${id}/download`),
   /** Takes back what the AI saved to one file in one answer. */
+  /** Picks a side of a conflict card; the server updates Context when the source or other words win. */
+  pickConflict: (messageId: string, body: { card: number; pick: ConflictPick; text?: string }) => call<{ ok: true }>("POST", `/api/messages/${messageId}/pick`, body),
   undoContext: (messageId: string, file: string) => call<{ ok: true }>("POST", `/api/messages/${messageId}/undo-context`, { file }),
   contextPicture: (projectId: string, id: string) => getFile(`/api/projects/${projectId}/context/${id}/picture`),
 

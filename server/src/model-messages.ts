@@ -1,4 +1,4 @@
-import { IMAGE_LIMITS, type MessageKind, type MessageMeta } from "@mc/shared";
+import { IMAGE_LIMITS, plainCards, type MessageKind, type MessageMeta } from "@mc/shared";
 import type { ModelMessage } from "ai";
 
 export type Row = {
@@ -53,12 +53,15 @@ export function sideChatNote(r: Pick<Row, "content" | "meta" | "author_id" | "ki
 
 export const clip = (text: string) => (text.length > MESSAGE_CHAR_LIMIT ? `${text.slice(0, MESSAGE_CHAR_LIMIT)}… [truncated]` : text);
 
+/** What a row says, in words: the cards under an answer are written out. */
+export const said = (r: Pick<Row, "role" | "content">) => (r.role === "assistant" ? plainCards(r.content) : r.content);
+
 /** The newest rows that fit the character budget, oldest first. */
 export function withinBudget(rows: Row[]): Row[] {
   const kept: Row[] = [];
   let used = 0;
   for (const r of [...rows].reverse()) {
-    const content = clip(r.content);
+    const content = clip(said(r));
     if (used + content.length > HISTORY_CHAR_BUDGET && kept.length > 0) break;
     used += content.length;
     kept.unshift({ ...r, content });
@@ -101,7 +104,7 @@ export function toModelMessages(rows: Row[], names: Map<string, string>, picture
       const replied = r.reply_to ? byId.get(r.reply_to) : undefined;
       const parts = [who];
       if (replied && replied.role === "assistant" && r.meta.quote) parts.push(`replying to this part of your earlier answer: "${promptQuote(r.meta.quote)}"`);
-      else if (replied) parts.push(`replying to ${replied.role === "assistant" ? "your earlier answer" : "an earlier message"} "${clip(replied.content).slice(0, 160).replace(/\s+/g, " ")}"`);
+      else if (replied) parts.push(`replying to ${replied.role === "assistant" ? "your earlier answer" : "an earlier message"} "${clip(said(replied)).slice(0, 160).replace(/\s+/g, " ")}"`);
       if (r.skip_reason === "mention" && tagged.length) parts.push(`to ${tagged.map((n) => `@${n}`).join(", ")}, not for you`);
       let omitted = 0;
       for (const id of r.images) {
@@ -131,7 +134,7 @@ export function transcriptText(rows: Row[], names: Map<string, string>): string 
     const who = r.role === "assistant" ? "AI" : (names.get(r.author_id ?? "") ?? "Someone");
     const when = new Date(r.created_at).toISOString().slice(0, 16).replace("T", " ");
     const pictures = r.images.length ? ` [${r.images.length} ${r.images.length === 1 ? "picture" : "pictures"} attached]` : "";
-    const line = `[${when}] ${who}: ${clip(r.content)}${pictures}`;
+    const line = `[${when}] ${who}: ${clip(said(r))}${pictures}`;
     if (used + line.length > HISTORY_CHAR_BUDGET && lines.length > 0) break;
     used += line.length;
     lines.unshift(line);

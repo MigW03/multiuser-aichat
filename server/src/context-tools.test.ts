@@ -13,6 +13,9 @@ process.env.APP_URL ??= "http://localhost:5173";
 const { ContextError, createProjectContext } = await import("./project-context.ts");
 const { contextInstructions, contextTools, fitSaves, insertFact, loadPromptContext, marksOutside, SAVES_PER_ANSWER } = await import("./context-tools.ts");
 
+const { askTools, cleanQuestions } = await import("./ask-tools.ts");
+type CardUse = import("./ask-tools.ts").CardUse;
+
 const ME = "22222222-2222-4222-8222-222222222222";
 const PROJECT = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 
@@ -206,4 +209,43 @@ test("what goes on the message stays small", () => {
   const { context, size } = fitSaves([save, save, save]);
   assert.equal(context.length, 3);
   assert.ok(Buffer.byteLength(JSON.stringify(context)) < 760 && size < 800, String(size));
+});
+
+describe("the cards", () => {
+  const run = async (t: ToolSet, name: string, input: unknown) => (await t[name]!.execute!(input as never, { toolCallId: "t", messages: [] } as never)) as string;
+  test("questions are cleaned, and one card ends the answer", async () => {
+    const s = setup();
+    const use: CardUse = { cards: [], asked: false };
+    const t = askTools(s.context, { userId: ME, projectId: PROJECT }, use);
+    await run(t, "ask_questions", { title: "2 questions\n first", questions: [{ question: "Who?", options: ["Guests", "Members", "Guests", "Other"] }, { question: "Why?", options: ["Only one"] }] });
+    assert.deepEqual(use.cards, [{ kind: "questions", title: "2 questions first", questions: [{ q: "Who?", options: ["Guests", "Members"] }, { q: "Why?", options: [] }] }]);
+    assert.equal(use.asked, true);
+    assert.match(await run(t, "ask_questions", { title: "again", questions: [{ question: "Who?" }] }), /already asked/);
+    assert.equal(cleanQuestions(Array.from({ length: 9 }, () => ({ question: "x?" }))).length, 5);
+  });
+  test("a conflict is checked against the file, and changes nothing by itself", async () => {
+    const s = setup();
+    await s.context.addSpec(ME, PROJECT, "rules", "# Rules\n\n- Payment is by card only.\n- x\n- x");
+    await s.source("card.txt", "Pay by card or Pix.");
+    const use: CardUse = { cards: [], asked: false };
+    const t = askTools(s.context, { userId: ME, projectId: PROJECT }, use);
+    const c = (input: object) => run(t, "context_conflict", { file: "rules.md", old: "- Payment is by card only.", source: "ClickUp CHK-41", now: "Pay by card or Pix.", ...input });
+    assert.match(await c({ file: "card.txt" }), /no spec/);
+    assert.match(await c({ old: "not there" }), /not in the file/);
+    assert.match(await c({ old: "- x" }), /more than once/);
+    assert.match(await c({ now: "payment is by card only." }), /same/);
+    assert.match(await c({}), /under your answer/);
+    assert.match(await c({}), /already on a card/);
+    assert.equal(use.cards.length, 1);
+    assert.equal((use.cards[0] as { now: string }).now, "- Pay by card or Pix.");
+    assert.match(s.text("rules.md"), /card only/);
+  });
+  test("a pick puts the new line where the old one was, or says the line moved on", async () => {
+    const s = setup();
+    const { id } = await s.context.addSpec(ME, PROJECT, "rules", "- Card only.\n- Pix never.");
+    await s.context.replaceText(ME, PROJECT, id, "- Card only.", "- Card or $& Pix.");
+    assert.equal(s.text("rules.md"), "- Card or $& Pix.\n- Pix never.");
+    await assert.rejects(s.context.replaceText(ME, PROJECT, id, "- Card only.", "x"), /changed since/);
+    await assert.rejects(s.context.replaceText("99999999-9999-4999-8999-999999999999", PROJECT, id, "- Pix never.", "x"));
+  });
 });

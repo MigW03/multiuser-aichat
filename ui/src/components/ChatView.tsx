@@ -1,4 +1,4 @@
-import { CONTEXT_LIMITS, lastEditableOf, DEFAULT_CHAT_TITLE, DEFAULT_REASONING, IMAGE_ONLY_TEXT, isSmartModel, LIMITS, NOTE_LIMITS, canManagePeople, modelName, type ChatMessage, type ChatSummary, type Person, type ProjectSummary, type Reasoning, type ModelChoice } from "@mc/shared";
+import { CONTEXT_LIMITS, lastEditableOf, DEFAULT_CHAT_TITLE, DEFAULT_REASONING, IMAGE_ONLY_TEXT, isSmartModel, LIMITS, NOTE_LIMITS, canManagePeople, modelName, plainCards, type ChatMessage, type ChatSummary, type Person, type ProjectSummary, type Reasoning, type ModelChoice } from "@mc/shared";
 import { ChevronLeft, FoldVertical, Link2, Monitor, MoreHorizontal, PanelLeftOpen, Pencil, Pin, PinOff, Shapes, Sparkles, Trash2, UserPlus, Users } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api.ts";
@@ -225,14 +225,14 @@ export function ChatView({ chat, project, chats, projects, projectPeople, projec
 
   async function copy(m: ChatMessage) {
     if (m.content === IMAGE_ONLY_TEXT && m.images.length) return toast.push("This message has no text to copy", "info");
-    toast.push((await copyText(m.content)) ? "Copied" : "Could not copy", "info");
+    toast.push((await copyText(m.role === "assistant" ? plainCards(m.content) : m.content)) ? "Copied" : "Could not copy", "info");
   }
 
   async function saveNote(m: ChatMessage) {
     if (!project) return;
     try {
       // Saved with a quick title; the server has the AI title it from the question and the answer, with this person's model.
-      await api.addNote(project.id, { title: noteTitleFrom(m.content), body: m.content.slice(0, NOTE_LIMITS.bodyChars), fromMessage: m.id, ...(choice ? { provider: choice.provider, model: choice.model } : {}) });
+      await api.addNote(project.id, { title: noteTitleFrom(plainCards(m.content)), body: plainCards(m.content).slice(0, NOTE_LIMITS.bodyChars), fromMessage: m.id, ...(choice ? { provider: choice.provider, model: choice.model } : {}) });
       notifyChanged();
       toast.push("Saved to Notes");
     } catch (e) {
@@ -384,6 +384,7 @@ export function ChatView({ chat, project, chats, projects, projectPeople, projec
         onCancelEdit={() => setEditId(null)}
         onSaveEdit={saveEdit}
         {...(project ? { onSaveNote: (m: ChatMessage) => void saveNote(m) } : {})}
+        onAnswerCard={(m, content) => send({ content, mentions: [], replyTo: m.id, quote: null, pictures: [] }, true)}
         onAddKey={openAddKey}
         onUpdateKey={() => openSettings("key")}
         onDraft={draftReply}

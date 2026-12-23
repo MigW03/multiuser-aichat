@@ -1,4 +1,4 @@
-import { canManagePeople, DEFAULT_CHAT_TITLE, LIMITS, ROLE_LABELS, type ChatSummary, type ProjectMember, type ProjectSummary } from "@mc/shared";
+import { canManagePeople, DEFAULT_CHAT_TITLE, LIMITS, ROLE_LABELS, type ChatSummary, type ProjectMember, type ProjectSummary, withoutCards } from "@mc/shared";
 import { ChevronLeft, ChevronRight, Download, Eraser, KeyRound, Link2, LogOut, MessageSquarePlus, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plug, Plus, Search, Settings, Trash2, Users, X } from "lucide-react";
 import { closestCenter, DndContext, MouseSensor, TouchSensor, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { arrayMove, SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
@@ -458,6 +458,6 @@ function AccountCard() {
 
 /** A chat's last message for the list: a design marker (written by the app, maybe cut off) shows as "Design:". */
 function previewText(text: string): string {
-  const t = text.startsWith("⟦design") ? `Design: ${text.includes("⟧") ? text.slice(text.indexOf("⟧") + 1) : ""}` : text;
+  const t = text.startsWith("⟦design") ? `Design: ${text.includes("⟧") ? text.slice(text.indexOf("⟧") + 1) : ""}` : withoutCards(text);
   return t.replace(/\s+/g, " ").trim();
 }

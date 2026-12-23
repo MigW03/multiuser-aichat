@@ -1,5 +1,5 @@
 import { answerPreview, designChipLabel, IMAGE_LIMITS, IMAGE_ONLY_TEXT, isSmartModel, LIMITS, type ChatMessage, type DesignRef, type ModelChoice, type Person, type Reasoning } from "@mc/shared";
-import { ArrowUp, CornerUpLeft, Image as ImageIcon, Plus, Shapes, Square, X } from "lucide-react";
+import { FileUp, ArrowUp, CornerUpLeft, Image as ImageIcon, Plus, Shapes, Square, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { findSecret, maskSecret } from "../lib/secrets.ts";
 import { SecretWarning } from "./Dialogs.tsx";
@@ -45,6 +45,8 @@ type Props = {
   design?: { chip: DesignRef | null; onClear: () => void; onNew: () => void; onOpen: (path: string) => void };
   /** The skills this chat can use (switched on): typing "/" lists them, and "/name" in the text is marked. */
   skills?: MenuSkill[];
+  /** Project chats: files that are not pictures go to the project's Context. Gives back the names they got there. */
+  onFiles?: (files: File[]) => Promise<string[]>;
 };
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -56,12 +58,14 @@ export function mentionedIn(text: string, people: Person[]): string[] {
     .map((p) => p.id);
 }
 
-export function Composer({ people, choice, onModel, onReasoning, replyTo, onClearReply, canStop, onStop, onTyping, onSend, onEditLast, placeholder, focusKey, status, draft, design, skills }: Props) {
+export function Composer({ people, choice, onModel, onReasoning, replyTo, onClearReply, canStop, onStop, onTyping, onSend, onEditLast, placeholder, focusKey, status, draft, design, skills, onFiles }: Props) {
   const thinking = useModelReasoning(choice);
   const vision = useModelVision(choice);
   const [pictures, setPictures] = useState<Picture[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [adding, setAdding] = useState(0);
+  const anyInput = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const [text, setText] = useState("");
   const [caret, setCaret] = useState(0);
@@ -146,6 +150,12 @@ export function Composer({ people, choice, onModel, onReasoning, replyTo, onClea
 
   /** Adds picked, pasted or dropped files. Says why in one line when some are left out. */
   async function addFiles(files: File[]) {
+    // Everything but pictures is for the project's Context; the message then names the files, so the AI knows which are meant.
+    if (onFiles) {
+      const others = files.filter((f) => !IMAGE_ACCEPT.split(",").includes(f.type));
+      files = files.filter((f) => !others.includes(f));
+      if (others.length) void toContext(others);
+    }
     if (files.length === 0) return;
     if (noVision) return setNotice("This model doesn't support images.");
     const room = IMAGE_LIMITS.perMessage - pictures.length;
@@ -159,6 +169,14 @@ export function Composer({ people, choice, onModel, onReasoning, replyTo, onClea
       return [...cur, ...fit];
     });
     setNotice(failed ? (failed.reason instanceof Error ? failed.reason.message : "That file could not be added.") : files.length > room ? `You can attach up to ${IMAGE_LIMITS.perMessage} pictures.` : null);
+    ref.current?.focus();
+  }
+
+  async function toContext(files: File[]) {
+    setAdding((n) => n + files.length);
+    const names = await onFiles!(files);
+    setAdding((n) => n - files.length);
+    if (names.length) setText((cur) => `${cur}${cur && !/\s$/.test(cur) ? " " : ""}${names.map((n) => `\`${n}\``).join(" ")} `.slice(0, LIMITS.messageChars));
     ref.current?.focus();
   }
 
@@ -190,9 +208,10 @@ export function Composer({ people, choice, onModel, onReasoning, replyTo, onClea
     const over = (e: DragEvent) => withFiles(e) && e.preventDefault(); // without this the browser would open the file instead
     const drop = (e: DragEvent) => {
       if (!withFiles(e)) return;
-      e.preventDefault();
       depth = 0;
       setDragging(false);
+      if (e.defaultPrevented) return; // a panel took the files (the Context tab, a shared folder)
+      e.preventDefault();
       void addFilesRef.current([...(e.dataTransfer?.files ?? [])]);
     };
     window.addEventListener("dragenter", enter);
@@ -373,22 +392,28 @@ export function Composer({ people, choice, onModel, onReasoning, replyTo, onClea
               )}
             </div>
           )}
+          {adding > 0 && (
+            <div className="composer-notice" role="status">
+              Adding {adding === 1 ? "the file" : `${adding} files`} to Context…
+            </div>
+          )}
           {(blocked || notice) && (
             <div className="composer-notice" role="status">
               {blocked ? "This model doesn't support images. Remove them or pick another model." : notice}
             </div>
           )}
           <div className="composer-row">
-            {design ? (
+            {design || onFiles ? (
               <Menu
                 label="Add to the message"
                 placement="above"
                 items={[
                   { label: "Picture", icon: <ImageIcon size={ICON_SM} strokeWidth={STROKE} />, disabled: noVision || pictures.length >= IMAGE_LIMITS.perMessage, ...(noVision ? { hint: "This model doesn't support images" } : {}), onSelect: () => fileInput.current?.click() },
-                  { label: "Design", icon: <Shapes size={ICON_SM} strokeWidth={STROKE} />, hint: "The AI answers with a design", onSelect: design.onNew },
+                  ...(onFiles ? [{ label: "File", icon: <FileUp size={ICON_SM} strokeWidth={STROKE} />, hint: "Goes to the project's Context", onSelect: () => anyInput.current?.click() }] : []),
+                  ...(design ? [{ label: "Design", icon: <Shapes size={ICON_SM} strokeWidth={STROKE} />, hint: "The AI answers with a design", onSelect: design.onNew }] : []),
                 ]}
                 trigger={({ toggle, open }) => (
-                  <button type="button" className={`icon-btn attach-btn ${open ? "active" : ""}`} aria-label="Add to the message" aria-haspopup="menu" aria-expanded={open} title="Add a picture or ask for a design" onClick={toggle}>
+                  <button type="button" className={`icon-btn attach-btn ${open ? "active" : ""}`} aria-label="Add to the message" aria-haspopup="menu" aria-expanded={open} title="Add a picture or a file" onClick={toggle}>
                     <Plus size={ICON} strokeWidth={STROKE} />
                   </button>
                 )}
@@ -418,6 +443,20 @@ export function Composer({ people, choice, onModel, onReasoning, replyTo, onClea
                 e.target.value = "";
               }}
             />
+            {onFiles && (
+              <input
+                ref={anyInput}
+                type="file"
+                hidden
+                multiple
+                aria-hidden
+                tabIndex={-1}
+                onChange={(e) => {
+                  void toContext([...(e.target.files ?? [])]);
+                  e.target.value = "";
+                }}
+              />
+            )}
             <div className="composer-input">
               <textarea
                 ref={ref}
@@ -460,7 +499,7 @@ export function Composer({ people, choice, onModel, onReasoning, replyTo, onClea
       </div>
       {dragging && (
         <div className="drop-zone" aria-hidden>
-          <span>Drop pictures to attach</span>
+          <span>{onFiles ? "Drop to add. Pictures go in the message, other files in Context." : "Drop pictures to attach"}</span>
         </div>
       )}
       {warning && <SecretWarning kind={warning.kind} snippet={warning.snippet} onEdit={() => setWarning(null)} onSendAnyway={() => void dispatch(text.trim())} />}

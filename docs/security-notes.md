@@ -108,7 +108,11 @@ A register of the places where the app shows or runs content it does not trust, 
 - **Secrets:** a spec, link or text file that looks like it holds a key is refused; text read from PDF and Word files is masked, but the original can still be downloaded.
 - **Limits:** 25 MB a file, 1 GB and 300 files a project, 40,000 characters a spec, 3 uploads in memory at once, rate limits per person.
 - **Kept afterwards:** deleted files for 30 days; members can still see the name of a deleted file through the database, not its text.
-- **Re-audit when:** the AI reads or writes context (its text is untrusted), links are fetched, or `unpdf` is upgraded.
+- **The AI reads it:** project.md (first 12,000 characters) and the list of files are in the prompt of every answer in the project, whoever asks; the rest through `context_read` and `context_search`. The text is fenced as data and ranks below the app's rules and the chat. A member can still try to steer other members' answers through it, as with the shared folder's AGENTS.md: project members are trusted that far. It unlocks no tool.
+- **The AI writes it, without asking:** only specs, only by adding a line (`context_add`) or replacing text it has read in the same answer (`context_change`). The server refuses `context_change` once the answer has called a connected tool, a folder tool or an attachment tool, or read a source: outside text must not overwrite what people wrote. At most 8 saves in 3 files per answer. Everything saved passes the same key check as a person's save, and shows under the answer with Undo.
+- **Left open (medium, accepted):** text from a tool or file can still talk the model into *adding* a false line, or into changing text in a later answer. The line under the answer, Undo and the version history are the defence. The summary of an uploaded file (its first line) is in the prompt's list and does not count as outside text.
+- **Undo:** the browser names only the message and the file; the versions come from the message row, which clients cannot write. Any member who can open the chat may undo.
+- **Re-audit when:** links are fetched, `unpdf` is upgraded, or another tool that brings in outside text is added (wrap it with `marksOutside` in `run-queue.ts`).
 
 ---
 

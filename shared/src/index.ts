@@ -1,3 +1,4 @@
+import type { ContextSave } from "./context.ts";
 // Types and constants shared by the server and both clients.
 
 export const PROVIDER_IDS = ["anthropic", "openai", "openrouter", "chatgpt", "claudecode"] as const;
@@ -202,6 +203,8 @@ export type MessageMeta = {
   mcp?: string[];
   /** answers: skills the AI followed, as the name typed after "/", distinct, as many as fit. Shares the column's 1 KB. */
   skills?: string[];
+  /** answers: what the AI saved to the project's Context, one entry for each file. Shares the column's 1 KB. */
+  context?: ContextSave[];
   /** answers: the model was chosen by Smart model selection (the answer's `model` is the one that really answered). */
   smart?: boolean;
   /** With `smart`: the choice could not be made (this is the short reason), so the cheapest model of the person's set answered. */
@@ -737,3 +740,4 @@ export * from "./panel-check.ts";
 export * from "./skills.ts";
 export * from "./message-edit.ts";
 export * from "./context.ts";
+export * from "./merge3.ts";

@@ -1,4 +1,4 @@
-import { CONTEXT_LIMITS, contextUrl, redactSecrets, specName, specSummary, isHiddenName, type ContextContent, type ContextKind, type ContextVersionList } from "@mc/shared";
+import { CONTEXT_LIMITS, contextUrl, merge3, mergedText, redactSecrets, specName, specSummary, isHiddenName, type ContextContent, type ContextKind, type ContextVersionList } from "@mc/shared";
 import { randomUUID } from "node:crypto";
 import { attachmentName } from "./attachments.ts";
 import { containsSecret } from "./file-scan.ts";
@@ -29,10 +29,18 @@ export type ContextRow = { id: string; project_id: string; kind: ContextKind; na
 export type ContextVersionRow = { version: number; created_by: string | null; by_ai: boolean; created_at: string };
 export type ContextAdd = { id: string; kind: ContextKind; name: string; summary: string; body: string; url?: string; bytes?: number; readable?: boolean; key?: string; ai: boolean };
 
+/** One file as the AI's list shows it. */
+export type ContextBrief = Pick<ContextRow, "id" | "kind" | "name" | "summary" | "version" | "url" | "readable">;
+export type ContextHit = { name: string; kind: ContextKind; lines: string[] };
+
 /** The database side. Errors come out as ContextError. */
 export interface ContextDb {
   role(userId: string, projectId: string): Promise<string | null>;
   file(projectId: string, fileId: string): Promise<ContextRow | null>;
+  /** The project's files, last changed first. */
+  files(projectId: string): Promise<ContextBrief[]>;
+  /** The newest text of those files, where it has every one of `words`. */
+  bodiesWith(files: ContextBrief[], words: string[]): Promise<{ id: string; body: string }[]>;
   body(fileId: string, version: number): Promise<string | null>;
   versions(fileId: string): Promise<ContextVersionRow[]>;
   add(userId: string, projectId: string, file: ContextAdd): Promise<void>;
@@ -68,6 +76,19 @@ export function supabaseContextDb(): ContextDb {
       const { data, error } = await admin.from("project_context_files").select("id, project_id, kind, name, summary, version, url, bytes, readable, object_key").eq("project_id", projectId).eq("id", fileId).is("deleted_at", null).maybeSingle();
       if (error) throw new Error(`database: ${error.message}`);
       return (data as ContextRow | null) ?? null;
+    },
+    async files(projectId) {
+      const { data, error } = await admin.from("project_context_files").select("id, kind, name, summary, version, url, readable").eq("project_id", projectId).is("deleted_at", null).order("updated_at", { ascending: false }).limit(CONTEXT_LIMITS.perProject);
+      if (error) throw new Error(`database: ${error.message}`);
+      return (data ?? []) as ContextBrief[];
+    },
+    async bodiesWith(files, words) {
+      // The ids are ours (uuids and numbers), so they can stand in the filter; the words go in as values.
+      let q = admin.from("project_context_versions").select("file_id, body").or(files.map((f) => `and(file_id.eq.${f.id},version.eq.${f.version})`).join(","));
+      for (const w of words) q = q.ilike("body", `%${w.replace(/[\\%_]/g, "\\$&")}%`);
+      const { data, error } = await q;
+      if (error) throw new Error(`database: ${error.message}`);
+      return ((data ?? []) as { file_id: string; body: string }[]).map((r) => ({ id: r.file_id, body: r.body }));
     },
     async body(fileId, version) {
       const { data, error } = await admin.from("project_context_versions").select("body").eq("file_id", fileId).eq("version", version).maybeSingle();
@@ -137,6 +158,21 @@ export function checkSpec(text: string): string {
 const PICTURE_MAX = 5 * 1024 * 1024;
 const oneLine = (s: string) => s.replace(/\s+/g, " ").trim().slice(0, CONTEXT_LIMITS.summaryChars);
 
+const SEARCH_BATCH = 40;
+const SEARCH_FILES = 10;
+
+function matchingLines(body: string, words: string[]): string[] {
+  const out: string[] = [];
+  for (const line of body.split("\n")) {
+    const low = line.toLowerCase();
+    const at = Math.min(...words.map((w) => low.indexOf(w)).filter((i) => i >= 0));
+    if (!Number.isFinite(at)) continue;
+    out.push(line.slice(Math.max(0, at - 120), at + 180).trim());
+    if (out.length >= 6) break;
+  }
+  return out;
+}
+
 export type ProjectContext = ReturnType<typeof createProjectContext>;
 
 export function createProjectContext(deps: { db?: ContextDb; store?: () => ObjectStore; extract?: typeof extractText } = {}) {
@@ -184,8 +220,66 @@ export function createProjectContext(deps: { db?: ContextDb; store?: () => Objec
     return { id, name: clean };
   }
 
+  async function saveText(userId: string, row: ContextRow, text: string, base: number, ai: boolean): Promise<number> {
+    if (row.kind !== "spec") throw new ContextError("invalid", "Uploaded files and links can't be edited.");
+    const body = checkSpec(text);
+    return db.save(userId, row.id, base, body, specSummary(body), ai);
+  }
+
   return {
     addSpec,
+
+    async list(userId: string, projectId: string): Promise<ContextBrief[]> {
+      await member(userId, projectId);
+      return db.files(projectId);
+    },
+
+    /** Files that have every word, in their text or in their name and summary, with the lines that have one of them. */
+    async search(userId: string, projectId: string, query: string): Promise<ContextHit[]> {
+      await member(userId, projectId);
+      const words = [...new Set(query.toLowerCase().split(/\s+/).filter((w) => w.length > 1))].slice(0, 5);
+      if (words.length === 0) return [];
+      const files = await db.files(projectId);
+      const withText = files.filter((f) => f.kind !== "link" && f.readable);
+      const texts = new Map<string, string>();
+      for (let i = 0; i < withText.length && texts.size < SEARCH_FILES; i += SEARCH_BATCH) {
+        for (const r of await db.bodiesWith(withText.slice(i, i + SEARCH_BATCH), words)) texts.set(r.id, r.body);
+      }
+      const named = (f: ContextBrief) => words.every((w) => `${f.name} ${f.summary}`.toLowerCase().includes(w));
+      return files
+        .filter((f) => texts.has(f.id) || named(f))
+        .slice(0, SEARCH_FILES)
+        .map((f) => ({ name: f.name, kind: f.kind, lines: matchingLines(texts.get(f.id) ?? "", words) }));
+    },
+
+    /**
+     * Takes back what the AI saved in one answer (versions `from` to `to`). Changes made since then stay: only the AI's lines
+     * go. When people have changed those same lines, nothing happens and the error says so.
+     */
+    async undoSave(userId: string, projectId: string, fileId: string, from: number, to: number): Promise<void> {
+      const changed = new ContextError("stale", "These lines were changed since. Open the file and edit it by hand.");
+      for (let tries = 0; ; tries++) {
+        const row = await find(userId, projectId, fileId);
+        if (from === 0) {
+          // The AI made this file: it goes, unless someone has written in it since.
+          if (row.version !== to) throw changed;
+          await db.remove(userId, row.id);
+          return;
+        }
+        const [before, after, now] = await Promise.all([db.body(row.id, from), db.body(row.id, to), db.body(row.id, row.version)]);
+        if (before === null || after === null || now === null) throw new ContextError("not_found", "That version is no longer kept.");
+        const merge = merge3(after, now, before);
+        if (merge.clashes > 0) throw changed;
+        const text = mergedText(merge);
+        if (text === now) return;
+        try {
+          await saveText(userId, row, text, row.version, false);
+          return;
+        } catch (e) {
+          if (!(e instanceof ContextError && e.code === "stale") || tries >= 3) throw e;
+        }
+      }
+    },
 
     async addLink(userId: string, projectId: string, link: string, name?: string): Promise<{ id: string; name: string }> {
       await member(userId, projectId);
@@ -233,9 +327,7 @@ export function createProjectContext(deps: { db?: ContextDb; store?: () => Objec
 
     async save(userId: string, projectId: string, fileId: string, text: string, base: number, ai = false): Promise<{ version: number }> {
       const row = await find(userId, projectId, fileId);
-      if (row.kind !== "spec") throw new ContextError("invalid", "Uploaded files and links can't be edited.");
-      const body = checkSpec(text);
-      return { version: await db.save(userId, row.id, base, body, specSummary(body), ai) };
+      return { version: await saveText(userId, row, text, base, ai) };
     },
 
     async rename(userId: string, projectId: string, fileId: string, name: string): Promise<{ name: string }> {

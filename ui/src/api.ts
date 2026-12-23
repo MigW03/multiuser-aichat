@@ -190,6 +190,8 @@ export const api = {
   contextVersions: (projectId: string, id: string) => call<ContextVersionList>("GET", `/api/projects/${projectId}/context/${id}/versions`),
   contextRestore: (projectId: string, id: string, version: number, baseVersion: number) => call<{ version: number }>("POST", `/api/projects/${projectId}/context/${id}/restore`, { version, baseVersion }),
   contextDownload: (projectId: string, id: string) => call<{ url: string }>("GET", `/api/projects/${projectId}/context/${id}/download`),
+  /** Takes back what the AI saved to one file in one answer. */
+  undoContext: (messageId: string, file: string) => call<{ ok: true }>("POST", `/api/messages/${messageId}/undo-context`, { file }),
   contextPicture: (projectId: string, id: string) => getFile(`/api/projects/${projectId}/context/${id}/picture`),
 
   /** The project's designs (they belong to the project; the server keeps them). */

@@ -26,6 +26,8 @@ import { answerSlot } from "./answer-slot.ts";
 import { designAi } from "./design-events.ts";
 import { attachmentInstructions, attachmentTools } from "./attachment-tools.ts";
 import { createAttachments, createLinkBook } from "./attachments.ts";
+import { CONTEXT_TOOL_NAMES, contextInstructions, contextTools, fitSaves, loadPromptContext, marksOutside, type ContextToolUse, type PromptContext } from "./context-tools.ts";
+import { createProjectContext } from "./project-context.ts";
 import { designInstructions, designsOffInstructions, designTools } from "./design-tools.ts";
 import { FOLDER_MAX_STEPS_EDIT, fitFiles, folderInstructions, folderTools, type FolderUse } from "./folder-tools.ts";
 import { loadProjectRules, projectRulesInstructions } from "./project-rules.ts";
@@ -69,6 +71,7 @@ const ROW_COLUMNS = "id, role, author_id, kind, content, mentions, reply_to, ski
 const active = new Map<string, { askerId: string; controller: AbortController }>();
 /** The projects' designs (database and R2), for the AI's design tools. */
 const projectDesigns = createDesigns();
+const projectContext = createProjectContext();
 
 /** Stops the answer in progress in a chat if `userId` is the person it is answering. */
 export function stopRun(chatId: string, userId: string): boolean {
@@ -302,6 +305,9 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
   const auto: { chosen: boolean; fallback: string | null } = { chosen: false, fallback: null };
   /** Designs this answer started saving, so open canvases are unlocked when it ends, however it ends. */
   const designs = { projectId: "", paths: new Set<string>() };
+  /** What this answer saved to the project's Context. It shows under the answer however the answer ends. */
+  const contextUse: ContextToolUse = { saves: [...(assistant.meta?.context ?? [])], outside: false };
+  const savedMeta = (): MessageMeta => (contextUse.saves.length ? { context: fitSaves(contextUse.saves).context } : {});
   /** The model that wrote the answer (with Auto, the one that was chosen), once it is known. */
   let usedModel: string | null = null;
   let answered = false;
@@ -355,6 +361,9 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
     const mcpUsed = new Set<string>();
     /** The AI can add a note in a project chat; notes are the asker's own, and shared with the project. */
     let noting: ToolSet | null = null;
+    /** The project's Context: what every answer starts from, and the tools to read and add to it. */
+    let promptContext: PromptContext | null = null;
+    let knowing: ToolSet | null = null;
     /** The Project chat only: the AI's tool for opening a side chat (and the project's mode). */
     let sideChatting: ToolSet | null = null;
     /** A side chat the AI opened: its tool for reporting back to the Project chat. */
@@ -441,6 +450,8 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
       }
       if (projectId) {
         noting = noteTools(notesFor(db, chatId, projectId, authorId));
+        promptContext = await loadPromptContext(projectContext, authorId, projectId);
+        if (promptContext) knowing = contextTools(projectContext, { userId: authorId, projectId }, contextUse, promptContext);
         // In the Project chat only, and never in a side chat: the AI may open a side chat, or offer one, as the project allows.
         if (chatRow?.is_main === true) {
           const { data: proj } = await db.from("projects").select("ai_side_chats").eq("id", projectId).maybeSingle();
@@ -501,7 +512,7 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
         return { servers: [] } as McpState;
       });
       if (localState.servers.length || remoteState.servers.length) {
-        const reserved = [...Object.keys(folder?.tools ?? {}), ...Object.keys(designing ?? {}), ...Object.keys(attaching?.tools ?? {}), ...Object.keys(noting ?? {}), ...Object.keys(skilling ?? {}), "panel_list", "panel_draft", "panel_request_delete"];
+        const reserved = [...Object.keys(folder?.tools ?? {}), ...Object.keys(designing ?? {}), ...Object.keys(attaching?.tools ?? {}), ...Object.keys(noting ?? {}), ...CONTEXT_TOOL_NAMES, ...Object.keys(skilling ?? {}), "panel_list", "panel_draft", "panel_request_delete"];
         const localTools = localState.servers.length ? mcpTools((req: McpRequest, opts?: McpCallOptions) => mcpRelay.call(authorId, req, opts), localState, { reserved, signal: controller.signal, used: mcpUsed, ...(attaching ? { attach: { book: attachBook, saveFiles: attaching.saveToolFiles } } : {}) }) : {};
         const remoteTools = remoteState.servers.length ? mcpTools((req: McpRequest, opts?: McpCallOptions) => remoteMcp.call(authorId, req, opts), remoteState, { reserved: [...reserved, ...Object.keys(localTools)], signal: controller.signal, used: mcpUsed, ...(attaching ? { attach: { book: attachBook, saveFiles: attaching.saveToolFiles } } : {}) }) : {};
         connected = { tools: { ...localTools, ...remoteTools }, state: { servers: [...localState.servers, ...remoteState.servers] } };
@@ -527,6 +538,11 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
       }
     }
 
+    // Whatever these tools bring in comes from outside the chat: from then on the answer can add to Context, not replace text in it.
+    if (folder) folder.tools = marksOutside(folder.tools, contextUse);
+    if (connected) connected.tools = marksOutside(connected.tools, contextUse);
+    const attachTools = attaching ? marksOutside(attaching.tools, contextUse) : null;
+
     await picking;
     usedModel = runModel;
     // Chat answers may add visuals the app draws (generated UI); summaries stay plain Markdown. The model's name is known only now.
@@ -547,11 +563,11 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
           streamError = error;
         },
         model,
-        instructions: `${instructions}${folder ? `\n\n${folderInstructions(folderName, withTools, folder.caps.edit, folder.caps.git, folder.caps.exec, folder.editState)}` : ""}${projectRules ? `\n\n${projectRules}` : ""}${typedSkills ? `\n\n${typedSkills}` : ""}${withTools && skilling ? `\n\n${skillMenu}` : ""}${withTools && designing ? `\n\n${designInstructions()}` : ""}${withTools && attaching ? `\n\n${attachmentInstructions()}` : ""}${designsOff ? `\n\n${designsOffInstructions()}` : ""}${withTools && connected ? `\n\n${mcpInstructions(connected.state, asker)}` : ""}${withTools && noting ? `\n\n${noteInstructions}` : ""}${withTools && reporting ? `\n\n${reportInstructions}` : ""}${withTools && sideChatting && sideChatMode ? `\n\n${sideChatInstructions(sideChatMode)}` : ""}${withTools && panelling ? `\n\n${panelInstructions(asker, panelLinks)}` : ""}${panelsOff ? `\n\n${panelsOffInstructions(asker)}` : ""}`,
+        instructions: `${instructions}${promptContext ? `\n\n${contextInstructions(promptContext, withTools)}` : ""}${folder ? `\n\n${folderInstructions(folderName, withTools, folder.caps.edit, folder.caps.git, folder.caps.exec, folder.editState)}` : ""}${projectRules ? `\n\n${projectRules}` : ""}${typedSkills ? `\n\n${typedSkills}` : ""}${withTools && skilling ? `\n\n${skillMenu}` : ""}${withTools && designing ? `\n\n${designInstructions()}` : ""}${withTools && attaching ? `\n\n${attachmentInstructions()}` : ""}${designsOff ? `\n\n${designsOffInstructions()}` : ""}${withTools && connected ? `\n\n${mcpInstructions(connected.state, asker)}` : ""}${withTools && noting ? `\n\n${noteInstructions}` : ""}${withTools && reporting ? `\n\n${reportInstructions}` : ""}${withTools && sideChatting && sideChatMode ? `\n\n${sideChatInstructions(sideChatMode)}` : ""}${withTools && panelling ? `\n\n${panelInstructions(asker, panelLinks)}` : ""}${panelsOff ? `\n\n${panelsOffInstructions(asker)}` : ""}`,
         messages,
         ...thinking,
         ...(Object.keys(providerOptions).length ? { providerOptions } : {}),
-        ...(withTools && (folder || connected || noting || designing || panelling || skilling || attaching || sideChatting || reporting) ? { tools: { ...connected?.tools, ...folder?.tools, ...designing, ...attaching?.tools, ...noting, ...sideChatting, ...reporting, ...panelling, ...skilling }, stopWhen: stepCountIs(FOLDER_MAX_STEPS_EDIT) } : {}),
+        ...(withTools && (folder || connected || noting || knowing || designing || panelling || skilling || attaching || sideChatting || reporting) ? { tools: { ...connected?.tools, ...folder?.tools, ...designing, ...attachTools, ...noting, ...knowing, ...sideChatting, ...reporting, ...panelling, ...skilling }, stopWhen: stepCountIs(FOLDER_MAX_STEPS_EDIT) } : {}),
         abortSignal: controller.signal,
         timeout: { totalMs: (runSeconds - 30) * 1000 },
       });
@@ -578,7 +594,7 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
     let streamError = await attempt(true);
     // Some connections refuse tools (a model without tool support, or a ChatGPT plan backend that changed). Rather than
     // fail the answer, answer once more without the folder, and say why.
-    if (streamError && (folder || connected || noting || designing || panelling || skilling || sideChatting || reporting) && !text && !controller.signal.aborted && APICallError.isInstance(streamError) && [400, 404, 422].includes(streamError.statusCode ?? 0)) {
+    if (streamError && (folder || connected || noting || knowing || designing || panelling || skilling || sideChatting || reporting) && !text && !controller.signal.aborted && APICallError.isInstance(streamError) && [400, 404, 422].includes(streamError.statusCode ?? 0)) {
       console.error(`[run] chat ${chatId}: tools refused, answering without the shared folder and connected tools (${streamError.statusCode})`);
       streamError = await attempt(false);
       if (!streamError) {
@@ -594,7 +610,9 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
     if (!text.trim()) throw new UserFacing("other", "The model returned an empty reply.");
     // A draft written out as JSON for the person to paste is replaced by what really happened (nothing can be pasted anywhere).
     if (panelling) text = withoutPastedDraft(text, panelStats);
-    if (folder || designing || mcpUsed.size || skillsUsed.size) meta = { ...meta, ...fitFiles(use) };
+    const kept = fitSaves(contextUse.saves);
+    if (folder || designing || mcpUsed.size || skillsUsed.size) meta = { ...meta, ...fitFiles(use, kept.size) };
+    if (kept.context.length) meta = { ...meta, context: kept.context };
     if (auto.chosen) meta = { ...meta, smart: true, ...(auto.fallback ? { smart_fallback: auto.fallback } : {}) };
     await db.from("messages").update({ content: text, status: "done", meta }).eq("id", assistant.id);
     await db.from("messages").update({ status: "done" }).in("id", batchIds);
@@ -602,14 +620,14 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
   } catch (err) {
     if (err instanceof UserFacing && err.code === "stopped" && text.trim()) {
       // Stopping keeps what was written so far.
-      await db.from("messages").update({ content: text, status: "done", ...(auto.chosen && !summary ? { meta: { smart: true, ...(auto.fallback ? { smart_fallback: auto.fallback } : {}) } } : {}) }).eq("id", assistant.id);
+      await db.from("messages").update({ content: text, status: "done", ...(!summary ? { meta: { ...savedMeta(), ...(auto.chosen ? { smart: true, ...(auto.fallback ? { smart_fallback: auto.fallback } : {}) } : {}) } } : {}) }).eq("id", assistant.id);
       await db.from("messages").update({ status: "done" }).in("id", batchIds);
     } else {
       // Everyone in the chat sees this message, so provider details stay in the server log.
       const detail = err instanceof Error ? err.message : String(err);
       console.error(`[run] chat ${chatId}: ${apiKey ? detail.split(apiKey).join("***") : detail}`);
       const failure = describeFailure(err, provider, controller.signal.aborted);
-      await db.from("messages").update({ content: failure.text, status: "error", meta: { error: failure.code } }).eq("id", assistant.id);
+      await db.from("messages").update({ content: failure.text, status: "error", meta: { error: failure.code, ...savedMeta() } }).eq("id", assistant.id);
       await db.from("messages").update({ status: "error" }).in("id", batchIds);
     }
   } finally {

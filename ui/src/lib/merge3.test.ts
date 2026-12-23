@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { merge3, mergedText, movedCursor } from "./merge3.ts";
+import { merge3, mergedText, movedCursor } from "@mc/shared";
 
 const base = "# Rules\n\nPix first\n\nCard second\n\nEnd";
 

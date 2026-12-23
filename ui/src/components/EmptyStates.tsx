@@ -36,12 +36,12 @@ export function EmptyChat({ shared, main = false, hasKey, onAddKey }: { shared: 
   );
 }
 
-function Checklist({ hasKey, hasChat, hasProject }: { hasKey: boolean; hasChat: boolean; hasProject: boolean }) {
+export function Checklist({ hasKey, hasChat, hasProject }: { hasKey: boolean; hasChat: boolean; hasProject: boolean }) {
   const { openAddKey } = useApp();
   const steps = [
     { done: hasKey, title: "Add your AI key", text: "The AI answers with your own account.", action: hasKey ? null : <Button size="sm" variant="primary" onClick={openAddKey}>Add key</Button> },
-    { done: hasChat, title: "Send your first message", text: "Type below. Nobody else sees a chat in Your chats unless you invite them." },
-    { done: hasProject, title: "Create a project for your team", text: "Shared chats for up to 10 people." },
+    { done: hasProject, title: "Create a project", text: "Say what you are making. The AI asks for the rest." },
+    { done: hasChat, title: "Send your first message", text: "In a project, or in a chat only you can see." },
   ];
   if (steps.every((s) => s.done)) return null;
   return (
@@ -77,15 +77,11 @@ function Checklist({ hasKey, hasChat, hasProject }: { hasKey: boolean; hasChat: 
 export function Landing({
   project,
   people,
-  hasChat,
-  hasProject,
   leftCollapsed,
   onShowLeft,
 }: {
   project: ProjectSummary | null;
   people: Person[];
-  hasChat: boolean;
-  hasProject: boolean;
   leftCollapsed: boolean;
   onShowLeft: () => void;
 }) {
@@ -168,7 +164,6 @@ export function Landing({
               </Button>
             </div>
           )}
-          {!project && <Checklist hasKey={hasKey} hasChat={hasChat} hasProject={hasProject} />}
         </div>
       </div>
       <Composer

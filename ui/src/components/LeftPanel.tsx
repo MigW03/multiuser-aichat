@@ -15,7 +15,6 @@ import { supabase } from "../supabase.ts";
 import { eraseBridge, eraseThisComputer } from "../lib/erase.ts";
 import { BrandMark } from "./Auth.tsx";
 import {
-  CreateProjectDialog,
   DeleteChatDialog,
   DeleteProjectDialog,
   JoinWithLinkDialog,
@@ -27,6 +26,7 @@ import { StatusDot } from "./SideChatCard.tsx";
 import { ProjectSwitcher } from "./ProjectSwitcher.tsx";
 import { McpAttentionDot, McpFlyout, useMcpStatus } from "./McpStatusMenu.tsx";
 import { NEW_CHAT_SHORTCUT, PANEL_SHORTCUT } from "../lib/shortcuts.ts";
+import { StartProjectDialog } from "./StartProject.tsx";
 import { Avatar, Button, IconButton, ICON, ICON_SM, Menu, SectionLabel, STROKE, UnreadBadge } from "./kit.tsx";
 
 type Props = {
@@ -62,7 +62,7 @@ export function LeftPanel({ project, projects, chats, members, online, activeCha
     onNavigate();
   }
 
-  const newChat = () => go(project ? { name: "project", projectId: project.id, chatId: null, draft: true } : { name: "home" });
+  const newChat = () => go(project ? { name: "project", projectId: project.id, chatId: null, draft: true } : { name: "home", draft: true });
   const openChat = (c: ChatSummary) => go(project ? { name: "project", projectId: project.id, chatId: c.id } : { name: "homeChat", chatId: c.id });
   const titleOf = new Map((chats ?? []).map((c) => [c.id, c.title]));
 
@@ -238,7 +238,7 @@ export function LeftPanel({ project, projects, chats, members, online, activeCha
           }}
         />
       )}
-      {dialog === "create" && <CreateProjectDialog onClose={() => setDialog(null)} />}
+      {dialog === "create" && <StartProjectDialog onClose={() => setDialog(null)} />}
       {dialog === "join" && <JoinWithLinkDialog onClose={() => setDialog(null)} />}
       {dialog === "members" && project && members && <MembersDialog project={project} members={members} online={online} onInvite={() => openInvite({ kind: "project", projectId: project.id })} onClose={() => setDialog(null)} />}
       {dialog === "rename-project" && project && (

@@ -1,4 +1,5 @@
 import type { MessageMeta } from "@mc/shared";
+import { commandOf, isCommandEntry } from "./answerWork.ts";
 
 export type ToolChip = {
   key: string;
@@ -22,6 +23,11 @@ export function toolChips(meta: Pick<MessageMeta, "files" | "edits" | "mcp" | "s
   for (const e of meta.edits ?? []) {
     if (edited.has(e.p)) continue;
     edited.add(e.p);
+    // What ran is in the line under the answer; here only what did not.
+    if (isCommandEntry(e.p)) {
+      if (!e.ok) chips.push({ key: `e:${e.p}`, kind: "failed", label: `Not run: ${commandOf(e.p)}`, title: `Not run: ${commandOf(e.p)}` });
+      continue;
+    }
     chips.push(e.ok ? { key: `e:${e.p}`, kind: "edit", label: `Edited ${name(e.p)}`, path: e.p, title: `Edited ${e.p}` } : { key: `e:${e.p}`, kind: "failed", label: `Not applied: ${name(e.p)}`, path: e.p, title: `Change to ${e.p} was not applied` });
   }
   for (const p of new Set(meta.files ?? [])) {

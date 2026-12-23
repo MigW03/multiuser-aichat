@@ -138,43 +138,6 @@ export function SecretWarning({ kind, snippet, onEdit, onSendAnyway }: { kind: s
   );
 }
 
-export function CreateProjectDialog({ onClose }: { onClose: () => void }) {
-  const [name, setName] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  async function submit(e: FormEvent) {
-    e.preventDefault();
-    if (!name.trim()) return setError("Give the project a name.");
-    setBusy(true);
-    try {
-      const { id } = await api.createProject(name.trim());
-      notifyChanged();
-      onClose();
-      navigate({ name: "project", projectId: id, chatId: null, draft: true });
-    } catch (err) {
-      setError(messageOf(err));
-      setBusy(false);
-    }
-  }
-  return (
-    <Dialog title="New project" onClose={onClose}>
-      <form className="col" style={{ gap: 16 }} onSubmit={submit}>
-        <p className="lead">A project holds shared chats for the people you invite. You can invite up to {LIMITS.maxPeople - 1} others.</p>
-        <Field label="Project name" htmlFor="project-name">
-          <TextInput id="project-name" value={name} maxLength={LIMITS.projectNameChars} onChange={(e) => setName(e.target.value)} placeholder="Launch plan" data-autofocus />
-        </Field>
-        <ErrorLine>{error}</ErrorLine>
-        <div className="dialog-actions">
-          <Button onClick={onClose}>Cancel</Button>
-          <Button type="submit" variant="primary" busy={busy}>
-            Create project
-          </Button>
-        </div>
-      </form>
-    </Dialog>
-  );
-}
-
 export function JoinWithLinkDialog({ onClose }: { onClose: () => void }) {
   const [value, setValue] = useState("");
   const [error, setError] = useState<string | null>(null);

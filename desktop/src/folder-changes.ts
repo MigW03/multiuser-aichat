@@ -26,8 +26,12 @@ export type Staged = {
   dev: number;
   ino: number;
   mode: number;
+  /** The whole text before ("" for a new file) and after. */
+  before: string;
   next: string;
   change: ChangePreview;
+  /** The answer in the chat it belongs to, so its changes can be undone together. */
+  answer?: string;
 };
 
 const sha256 = (b: Buffer) => createHash("sha256").update(b).digest("hex");
@@ -39,7 +43,7 @@ const noSecrets = (text: string, what: string) => {
 
 const DIFF_MS = 1500;
 
-function diffOf(path: string, before: string, after: string): Pick<ChangePreview, "diff" | "added" | "removed" | "cut"> {
+export function diffOf(path: string, before: string, after: string): Pick<ChangePreview, "diff" | "added" | "removed" | "cut"> {
   // A diff of two big, very different files can take very long, and this runs in the app's main process. Past the
   // time limit the change is shown as a whole-file replacement instead.
   const patch =
@@ -126,9 +130,23 @@ export async function stageChange(items: Item[], req: Loose): Promise<Staged> {
     dev: spot.file?.dev ?? 0,
     ino: spot.file?.ino ?? 0,
     mode: spot.file?.mode ?? 0o644,
+    before,
     next,
     change: { id, kind, path: shown, created: !spot.file, ...diffOf(shown, before, next) },
   };
+}
+
+/** The file as it is now, sealed like a staged change, so an undo writes only over exactly this. Same path rules as a write. */
+export async function readForUndo(root: string, parts: string[]): Promise<Omit<Staged, "id" | "kind" | "next" | "change">> {
+  const spot = await locateForWrite(root, parts.join("/"));
+  if (!spot.file) throw new FolderError("not_found", "That file doesn't exist any more.");
+  const handle = await openFile({ abs: spot.abs, parts: spot.parts, isDir: false, size: spot.file.size, dev: spot.file.dev, ino: spot.file.ino });
+  try {
+    const buf = await readWhole(handle, (await handle.stat()).size, L.fileBytes);
+    return { root, parts: spot.parts, abs: spot.abs, created: false, baseSha: sha256(buf), dev: spot.file.dev, ino: spot.file.ino, mode: spot.file.mode, before: buf.toString("utf8") };
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
 }
 
 /** Writes an approved change. Refuses (code `stale`) when the file is no longer what the host looked at. */

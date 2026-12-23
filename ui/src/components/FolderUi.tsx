@@ -19,6 +19,7 @@ import { NoticeBody, shareFolderNotice } from "./Notice.tsx";
 import { NotesCard } from "./NotesUi.tsx";
 import { NEW_PANEL_STARTER, PanelTab, startInChat } from "./PanelTab.tsx";
 import { SplitResizer, useSplit } from "./PanelResizer.tsx";
+import { FolderModeDialog } from "./FolderMode.tsx";
 import { ScriptsBody, scriptsDot } from "./ScriptsUi.tsx";
 import { SupabaseBody } from "./SupabaseUi.tsx";
 import { useVercelOverview, VercelBody } from "./VercelUi.tsx";
@@ -380,6 +381,7 @@ function useShare(project: ProjectSummary, bridge: FolderBridge | null, shared: 
   const [notice, setNotice] = useState<"folder" | "files" | "drop" | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [askMode, setAskMode] = useState(false);
   const needsApproval = project.my_role === "member";
 
   function report(r: PickResult, kind: "folder" | "files" | "drop") {
@@ -399,7 +401,11 @@ function useShare(project: ProjectSummary, bridge: FolderBridge | null, shared: 
     try {
       if (typeof bridge.remove !== "function") throw new Error("Restart the desktop app to share files.");
       const r = kind === "drop" ? await bridge.dropCommit!(project.id) : await bridge.pick(project.id, kind); // a native dialog, or what was dropped: the page never sees a path
-      if (report(r, kind)) setNotice(null);
+      if (report(r, kind)) {
+        setNotice(null);
+        // The first share from this computer: say once what the AI may do in it.
+        if (typeof bridge.setMode === "function" && !(await bridge.get(project.id)).asked) setAskMode(true);
+      }
     } catch (e) {
       setError(messageOf(e));
     } finally {
@@ -430,12 +436,14 @@ function useShare(project: ProjectSummary, bridge: FolderBridge | null, shared: 
         onCancel={cancel}
       />
     </Dialog>
+  ) : askMode ? (
+    <FolderModeDialog projectId={project.id} onClose={() => setAskMode(false)} />
   ) : null;
   return { start, onDropped, dialog, error: notice ? null : error, busy };
 }
 
 const AI_EDIT_TEXT: Partial<Record<AiEditState, string>> = {
-  off: "The AI can read these files but not change them. Whoever shares a folder can allow edits in Project settings, in the desktop app.",
+  off: "The AI can read these files but not change them. Whoever shares a folder can let it work in Project settings, in the desktop app.",
   offline: "AI edits are paused: the app of whoever shares is closed. Edits need it running.",
 };
 
@@ -447,9 +455,18 @@ function AiEditStatus({ projectId, onlineKey }: { projectId: string; onlineKey: 
     const load = () => api.folderAi(projectId).then((r) => live && setState(r.edit), () => live && setState(null));
     void load();
     const timer = setInterval(() => void load(), 30_000);
+    // This person just chose something else in Project settings: the server hears it from the app a moment later.
+    let soon: ReturnType<typeof setTimeout> | undefined;
+    const off = folderBridge()?.onChange((id) => {
+      if (id !== projectId) return;
+      clearTimeout(soon);
+      soon = setTimeout(() => void load(), 700);
+    });
     return () => {
       live = false;
       clearInterval(timer);
+      clearTimeout(soon);
+      off?.();
     };
   }, [projectId, onlineKey]);
   if (!state || !AI_EDIT_TEXT[state]) return null;

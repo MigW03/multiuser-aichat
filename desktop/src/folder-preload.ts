@@ -56,13 +56,23 @@ export const folderApi = {
   /** Reconnects a project now. */
   connect: (projectId: string): Promise<void> => ipcRenderer.invoke("folder:connect", projectId),
   unlink: (projectId: string): Promise<void> => ipcRenderer.invoke("folder:unlink", projectId),
-  /** The host's switches for AI changes to files, git and commands (all off by default; turning on commands asks in a native window). Only the keys given change. */
-  setCaps: (projectId: string, caps: { edit?: boolean; git?: boolean; exec?: boolean }): Promise<unknown> => ipcRenderer.invoke("folder:set-caps", projectId, caps),
-  setAuto: (projectId: string, auto: { edit?: boolean; exec?: boolean }): Promise<unknown> => ipcRenderer.invoke("folder:set-auto", projectId, auto),
+  /** What the AI may do in what this person shares: "read", "free" or "ask". More than reading is confirmed in the app's own window. */
+  setMode: (projectId: string, mode: string): Promise<unknown> => ipcRenderer.invoke("folder:set-mode", projectId, mode),
+  /** What one answer changed in the files shared from here, and putting it back. */
+  answerChanges: (projectId: string, answer: string): Promise<unknown[]> => ipcRenderer.invoke("folder:answer-changes", projectId, answer),
+  undoAnswer: (projectId: string, answer: string): Promise<unknown> => ipcRenderer.invoke("folder:undo-answer", projectId, answer),
+  onAnswerChanged: (callback: (at: { projectId: string; answer: string }) => void): (() => void) => {
+    const listener = (_event: unknown, at: unknown) => {
+      const a = at as { projectId?: unknown; answer?: unknown } | null;
+      if (typeof a?.projectId === "string" && typeof a.answer === "string") callback({ projectId: a.projectId, answer: a.answer });
+    };
+    ipcRenderer.on("folder:answer-changed", listener);
+    return () => void ipcRenderer.removeListener("folder:answer-changed", listener);
+  },
   /** AI changes waiting for this computer's owner to decide. */
   approvals: (): Promise<unknown[]> => ipcRenderer.invoke("folder:approvals"),
   /** The host's click. The file is written only by this call. */
-  decide: (projectId: string, id: string, approve: boolean): Promise<boolean> => ipcRenderer.invoke("folder:decide", projectId, id, approve),
+  decide: (projectId: string, id: string, approve: boolean, extra?: { always?: boolean; note?: string }): Promise<boolean> => ipcRenderer.invoke("folder:decide", projectId, id, approve, extra),
   onApproval: (callback: (view: unknown) => void): (() => void) => {
     const listener = (_event: unknown, view: unknown) => callback(view);
     ipcRenderer.on("folder:approval", listener);

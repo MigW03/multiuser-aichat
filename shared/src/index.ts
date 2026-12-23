@@ -199,6 +199,8 @@ export type MessageMeta = {
   folder_offline?: boolean;
   /** answers: changes the AI proposed to files (path, and whether the host approved it). Shares the column's 1 KB with `files`. */
   edits?: { p: string; ok: boolean }[];
+  /** answers: how many files in shared folders the AI changed, and the lines added and removed. Shares the column's 1 KB. */
+  changed?: { n: number; a: number; r: number };
   /** answers: connected tools (MCP) the AI used, as "server: tool", distinct, as many as fit. Shares the column's 1 KB. */
   mcp?: string[];
   /** answers: skills the AI followed, as the name typed after "/", distinct, as many as fit. Shares the column's 1 KB. */
@@ -443,6 +445,8 @@ export const FOLDER_LIMITS = {
   execChars: 2_500,
   execDefaultSec: 120,
   execMaxSec: 600,
+  /** What the owner may write with a "no". */
+  denyNoteChars: 400,
   execHeadChars: 30_000,
   execTailChars: 20_000,
   /** Scripts from package.json: biggest package.json read, scripts listed per folder, shown length of a script's body, scripts running at once in a project. */
@@ -507,11 +511,16 @@ export type FolderCaps = {
 };
 
 /**
- * What the host lets happen without a click, per project, kept on the host's computer. Both off by default: every change and
- * every command asks. `edit`: edits to existing files and new files save at once. `exec`: a short list of read-only and
- * project-check commands (folder-auto.ts) run at once. Only meaningful while the matching `FolderCaps` switch is on.
+ * What the AI may do in what a person shares, per project, chosen by that person and kept on their computer.
+ *  read  look at the files only.
+ *  free  edit files, stage and commit, run commands. Asks for what cannot be undone (desktop/src/folder-auto.ts).
+ *  ask   the same reach, but every single change and command asks.
  */
-export type FolderAuto = { edit: boolean; exec: boolean };
+export const FOLDER_MODES = ["read", "free", "ask"] as const;
+export type FolderMode = (typeof FOLDER_MODES)[number];
+
+/** What one answer changed in the files shared from this computer, for "See changes" and "Undo". `undone`: put back. `kept`: changed by someone since, so it is left alone. */
+export type AnswerChange = { path: string; created: boolean; added: number; removed: number; diff: string; cut: boolean; state: "changed" | "kept" | "undone" };
 
 /** Why the AI can or cannot propose file changes in a project right now: some owner's app allows it, no connected app does, or every owner's app is closed. */
 export type AiEditState = "edit" | "off" | "offline";
@@ -539,11 +548,18 @@ export type ChangePreview = {
   diff: string;
   /** The diff was cut for size. */
   cut: boolean;
-  /** The host's app ran or saved it without asking, because the host chose "save / run safe ones without asking" for this project. */
+  /** The host's app ran or saved it without asking, because the host let the AI work freely in this project. */
   auto?: boolean;
 };
 
-/** Files that run code when a project is built, installed, committed or pushed. A change there always asks, and deserves a slower look. */
+/**
+ * Files that run by themselves: on a push (CI), on a commit (git hooks), when packages are installed or a folder is opened in
+ * an editor. A change there always asks: nobody types the command that runs it.
+ */
+export const RUNS_BY_ITSELF =
+  /(^|\/)(\.github\/|\.gitlab-ci|\.circleci\/|\.vscode\/|\.husky\/|\.githooks\/|git-?hooks\/|\.claude\/|\.cursor\/|\.pre-commit-config|jenkinsfile|azure-pipelines|bitbucket-pipelines|\.?lefthook|package\.json$|binding\.gyp$|\.npmrc$|\.yarnrc|\.pnpmfile|(?:pre|post|prepare)-(?:commit|commit-msg|push|merge|checkout|rewrite|rebase|receive)$|(?:pre-applypatch|commit-msg)$)/i;
+
+/** Files that run code when a project is built, installed, committed or pushed. A change there deserves a slower look. */
 export const RISKY_FILE = /(^|\/)(\.github\/|\.gitlab-ci|\.vscode\/|\.husky\/|package\.json$|Makefile$|Dockerfile|[^/]+\.(sh|bash|zsh|bat|cmd|ps1)$|pre-commit$|pre-push$)/i;
 
 /** Broadcast on `chat:<id>`: a proposal is waiting for the host. Informational only: the decision happens on the host's computer. */
@@ -557,8 +573,8 @@ export type FolderRequest =
   | { id: string; op: "read"; path: string; offset?: number; limit?: number }
   | { id: string; op: "glob"; pattern: string; path?: string; hidden?: boolean; limit?: number }
   | { id: string; op: "grep"; pattern: string; path?: string; include?: string; literal?: boolean; caseSensitive?: boolean; limit?: number }
-  | { id: string; op: "edit"; path: string; oldString: string; newString: string; replaceAll?: boolean; askedBy: string; readFiles: number }
-  | { id: string; op: "write"; path: string; content: string; hadRead: boolean; askedBy: string; readFiles: number }
+  | { id: string; op: "edit"; path: string; oldString: string; newString: string; replaceAll?: boolean; askedBy: string; readFiles: number; /** The answer it belongs to, so its changes can be undone together. */ answer?: string }
+  | { id: string; op: "write"; path: string; content: string; hadRead: boolean; askedBy: string; readFiles: number; answer?: string }
   | { id: string; op: "git"; sub: "status" }
   | { id: string; op: "git"; sub: "diff"; target?: "worktree" | "staged" | "head"; path?: string }
   | { id: string; op: "git"; sub: "log"; path?: string; limit?: number }
@@ -574,7 +590,7 @@ export type GitStatusFile = { path: string; /** index column of `git status --po
 export type GitStatusResult = { branch: string | null; files: GitStatusFile[]; truncated: boolean };
 export type GitTextResult = { text: string; truncated: boolean };
 /** What an approved command did. `output` is stdout and stderr together, cut to the start and the end when long. */
-export type ExecResult = { command: string; exitCode: number | null; signal: string | null; timedOut: boolean; output: string; truncated: boolean; ms: number; /** Ran without asking (the host's "run safe ones" setting). */ auto?: boolean };
+export type ExecResult = { command: string; exitCode: number | null; signal: string | null; timedOut: boolean; output: string; truncated: boolean; ms: number; /** Ran without asking (the host lets the AI work freely). */ auto?: boolean };
 /** A script from the package.json of a folder shared from this computer, for the Scripts tab. `command` is what runs (npm, pnpm, yarn or bun, by the lock file). */
 export type ScriptInfo = { key: string; folder: string; name: string; body: string; command: string };
 export type ScriptState = "wait" | "run" | "stopping" | "stopped" | "ok" | "crash";
@@ -584,7 +600,7 @@ export type ScriptsInfo = { scripts: ScriptInfo[]; runs: ScriptRun[] };
 /** What a host-approved git action did. */
 export type GitChangeResult = { command: string; output: string };
 
-export type FolderResponse = { id: string; ok: true; result: unknown } | { id: string; ok: false; code: FolderErrorCode; message: string };
+export type FolderResponse = { id: string; ok: true; result: unknown } | { id: string; ok: false; code: FolderErrorCode; message: string; /** What the owner wrote with a "no". */ note?: string };
 
 // ---- Connected tools (MCP). Tool servers are the USER's own: each person sets them up in the desktop app's settings
 // and they run on that person's computer, with that person's credentials. They are not tied to a project. When that

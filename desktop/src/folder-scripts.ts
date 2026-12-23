@@ -168,6 +168,7 @@ export async function stageScript(items: Item[], req: Request, start: (cwd: stri
     id,
     exec: true,
     change,
+    root: item.abs,
     cwd: item.abs,
     run: async () => {
       // What the host read is what runs: if package.json (or the lock file) changed meanwhile, ask again.

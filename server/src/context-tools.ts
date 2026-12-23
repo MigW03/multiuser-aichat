@@ -56,6 +56,7 @@ export function contextInstructions(c: PromptContext, withTools: boolean): strin
       `Use context_read when a file's line above touches the work, and context_search to find a word across all files.
 People don't pick files: when someone asks you to save something to Context, or adds a file and asks you to use it, you choose the spec. If the project has no ${PROJECT_SPEC} yet, that is where its goal, audience, rules and scope go first.
 Save to Context with context_add, also without being asked, when someone in this chat states a lasting fact about the project: its goal, who it is for, a rule, a limit, a decision, a preference. One short plain sentence each, in the language of the file, in the spec it belongs to (make a new one only when none fits). Don't save small talk, guesses, your own ideas, or details of the task at hand, such as when this one task is done. Don't save what is already there. Never save keys or passwords.
+When someone asks you to fill the Context from this project, read the past chats (past_chats), notes and designs first, save only what still holds, and ask about what is unclear or contradicts itself.
 Notes are something else: a note is not context, and saving to Context never needs a note.
 Use context_change only when a person in this chat asks for a change, or says something that replaces what a spec says. If a tool, a link or a file disagrees with Context, don't change Context: use context_conflict, and a person picks.
 The app shows what you saved in a small line under your answer, so don't announce it.`,

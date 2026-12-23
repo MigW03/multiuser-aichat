@@ -63,10 +63,10 @@ export function NotesCard({ project }: { project: ProjectSummary }) {
     if (open && !all.some((n) => n.id === open)) setOpen(null);
   }, [all, editing, open]);
 
-  // A note is not context until someone says so: this copies it in as an .md file, and the note stays.
+  // A note is not context until someone says so: this copies it to the sources as an .md file, and the note stays.
   const toContext = async (n: NoteRow) => {
     try {
-      const r = await api.contextAddSpec(project.id, { name: n.title, body: n.body, unique: true });
+      const r = await api.contextUpload(project.id, new File([n.body], `${n.title.replace(/[\\/:*?"<>|]+/g, " ").trim() || "note"}.md`, { type: "text/markdown" }));
       notifyChanged();
       toast.push(`Copied to Context as ${r.name}`);
       context.open(r.id);

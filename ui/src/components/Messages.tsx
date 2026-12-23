@@ -1,5 +1,5 @@
 import { answerPreview, canEditMessage, designChipLabel, designName, findPreviewUrls, IMAGE_ONLY_TEXT, answerOf, isRegenerated, isDesignPath, isLocalProvider, isPlanProvider, isProjectDesignPath, modelName, parseDesignMarker, PROVIDER_BILLING_URLS, PROVIDER_LABELS, previewLabel, type ChatMessage, type ChatSummary, type DesignRef } from "@mc/shared";
-import { BookPlus, Code2, Copy, CornerUpLeft, File, FilePen, FileText, Monitor, MoreHorizontal, Pencil, Plug, RotateCcw, Shapes, Sparkles, X } from "lucide-react";
+import { Code2, Copy, CornerUpLeft, File, FilePen, FileText, Monitor, MoreHorizontal, Pencil, Plug, RotateCcw, Shapes, Sparkles, X } from "lucide-react";
 import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AppContext } from "../data.tsx";
 import { designChanged, designRunEnded } from "../lib/designBus.ts";
@@ -54,7 +54,6 @@ export type MessageListProps = {
   /** Present in project chats: saves a message to the project's Notes. */
   onSaveNote?: (m: ChatMessage) => void;
   /** Project chats: put a message's words into the project's Context. */
-  onSaveContext?: (m: ChatMessage) => void;
   onAddKey: () => void;
   onUpdateKey: () => void;
   /** A click in an answer's generated UI drafts a reply to that answer. */
@@ -397,7 +396,6 @@ function UserMessage(props: RowProps) {
               items={[
                 { label: "Reply", icon: <CornerUpLeft size={ICON_SM} strokeWidth={STROKE} />, onSelect: () => props.onReply(m) },
                 ...(props.onSaveNote ? [{ label: "Save as note", icon: <FileText size={ICON_SM} strokeWidth={STROKE} />, onSelect: () => props.onSaveNote?.(m) }] : []),
-                ...(props.onSaveContext ? [{ label: "Save to Context", icon: <BookPlus size={ICON_SM} strokeWidth={STROKE} />, onSelect: () => props.onSaveContext?.(m) }] : []),
               ]}
               trigger={({ toggle, open }) => (
                 <button type="button" className={`act ${open ? "on" : ""}`} aria-label="More actions" aria-haspopup="menu" aria-expanded={open} onClick={toggle}>
@@ -597,11 +595,6 @@ function AssistantMessage(props: RowProps) {
             {props.onSaveNote && (
               <button type="button" className="act" onClick={() => props.onSaveNote?.(m)}>
                 <FileText size={ICON_SM} strokeWidth={STROKE} aria-hidden /> Save as note
-              </button>
-            )}
-            {props.onSaveContext && (
-              <button type="button" className="act" onClick={() => props.onSaveContext?.(m)}>
-                <BookPlus size={ICON_SM} strokeWidth={STROKE} aria-hidden /> Save to Context
               </button>
             )}
             {forMe && (

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { CONTEXT_LIMITS, contextUrl, PROJECT_SPEC_TEMPLATE, specName, specSummary } from "@mc/shared";
+import { CONTEXT_LIMITS, contextUrl, specName, specSummary } from "@mc/shared";
 import { zipSync, strToU8 } from "fflate";
 import { Hono } from "hono";
 import type { AuthVars } from "./auth.ts";
@@ -96,7 +96,6 @@ describe("names, summaries and links", () => {
     assert.ok(specName("a".repeat(300))!.length <= CONTEXT_LIMITS.nameChars);
   });
   test("a summary names the sections that have something in them", () => {
-    assert.equal(specSummary(PROJECT_SPEC_TEMPLATE), "");
     assert.equal(specSummary("# Rules\n\n## Payment\n- Card only\n\n## Empty\n\n## **Delivery**\nFree over 50"), "Payment, Delivery");
     assert.equal(specSummary("# Rules\n\n- [Guests](https://x.y) can pay"), "Guests can pay");
     assert.ok(specSummary("a ".repeat(500)).length <= CONTEXT_LIMITS.summaryChars);
@@ -163,11 +162,13 @@ describe("the store", () => {
     await assert.rejects(context.addLink(MEMBER, PROJECT, `https://a.b/?k=${FAKE_KEY}`), code("secrets"));
     assert.equal(objects.size, 0);
   });
-  test("an uploaded .md is a spec; other files are sources kept under the project", async () => {
+  test("every upload is a source kept under the project, .md too", async () => {
     const { context, objects, rows } = memory();
-    assert.equal((await context.upload(MEMBER, PROJECT, "Rules.md", bytes("# Rules"))).kind, "spec");
-    assert.equal((await context.upload(MEMBER, PROJECT, "rules.md", bytes("# More"))).name, "rules-2.md");
-    assert.equal(objects.size, 0);
+    const md = await context.upload(MEMBER, PROJECT, "Rules.md", bytes("# Rules"));
+    assert.equal(md.kind, "file");
+    assert.equal((await context.read(MEMBER, PROJECT, md.id)).body, "# Rules");
+    assert.equal((await context.upload(MEMBER, PROJECT, "project.md", bytes("x"))).name, "uploaded project.md");
+    objects.clear();
     const a = await context.upload(MEMBER, PROJECT, "../research.pdf", pdfOf("12 interviews"));
     assert.deepEqual([a.kind, a.name], ["file", "research.pdf"]);
     assert.deepEqual([...objects.keys()], [`context/${PROJECT}/${a.id}`]);
@@ -202,10 +203,8 @@ describe("the routes", () => {
     const { context } = memory();
     const a = app(context);
     const base = `/api/projects/${PROJECT}/context`;
-    const made = await a.request(`${base}/specs`, json("POST", { name: "Rules", body: "one" }));
-    assert.equal(made.status, 200);
-    const { id } = (await made.json()) as { id: string };
-    assert.equal((await a.request(`${base}/specs`, json("POST", { name: "rules", body: "" }))).status, 409);
+    const { id } = await context.addSpec(MEMBER, PROJECT, "Rules", "one", { ai: true });
+    assert.equal((await a.request(`${base}/specs`, json("POST", { name: "Pay", body: "one" }))).status, 404);
     assert.equal((await a.request(`${base}/${id}`, json("PUT", { body: "two", baseVersion: 1 }))).status, 200);
     assert.equal((await a.request(`${base}/${id}`, json("PUT", { body: "x", baseVersion: 1 }))).status, 409);
     assert.equal(((await (await a.request(`${base}/${id}?version=1`)).json()) as { body: string }).body, "one");

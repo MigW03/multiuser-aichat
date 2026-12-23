@@ -1,4 +1,4 @@
-import { CONTEXT_LIMITS, contextUrl, merge3, mergedText, movedCursor, PROJECT_SPEC, PROJECT_SPEC_TEMPLATE, specName, type ContextContent, type ContextFile, type ContextSave, type ContextVersion, type Merge, type Pick, type ProjectSummary } from "@mc/shared";
+import { CONTEXT_LIMITS, contextUrl, merge3, mergedText, movedCursor, PROJECT_SPEC, type ContextContent, type ContextFile, type ContextSave, type ContextVersion, type Merge, type Pick, type ProjectSummary } from "@mc/shared";
 import { ChevronLeft, Download, ExternalLink, FileText, FileUp, Image as ImageIcon, Link2, MoreHorizontal, Pencil, Plus, Trash2, Upload, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { api, ApiRequestError } from "../api.ts";
@@ -6,6 +6,7 @@ import { fetchProjectMembers, notifyChanged, useApp, useLive } from "../data.tsx
 import { groupContext, sourceLine, specDraft, type SpecDraft } from "../lib/contextFiles.ts";
 import { findSecret } from "../lib/secrets.ts";
 import { sendInOpenChat } from "../lib/designBus.ts";
+import { draftInOpenChat } from "../lib/drafts.ts";
 import { listTime } from "../lib/time.ts";
 import { supabase } from "../supabase.ts";
 import { ConfirmDialog, RenameDialog } from "./Dialogs.tsx";
@@ -36,14 +37,11 @@ const iconOf = (f: ContextFile) => (f.kind === "link" ? Link2 : /\.(png|jpe?g|gi
 
 // ------------------------------------------------------------------ adding
 
-type Adding = "spec" | "link" | null;
-
-/** Everything that adds to a project's context: the file picker, dropped files, and the two small dialogs. */
+/** Everything that adds to a project's context: the file picker, dropped files, and links. Specs are not made by hand: the AI writes them from the chat. */
 export function useContextAdd(project: ProjectSummary) {
-  const { context } = useApp();
   const toast = useToast();
   const input = useRef<HTMLInputElement>(null);
-  const [adding, setAdding] = useState<Adding>(null);
+  const [linking, setLinking] = useState(false);
   const [uploading, setUploading] = useState(0);
 
   const upload = async (files: File[]) => {
@@ -62,24 +60,11 @@ export function useContextAdd(project: ProjectSummary) {
     }
   };
 
-  const startProject = async () => {
-    try {
-      const r = await api.contextAddSpec(project.id, { name: PROJECT_SPEC, body: PROJECT_SPEC_TEMPLATE });
-      specDraft.set(r.id, { text: PROJECT_SPEC_TEMPLATE, base: 1, baseText: PROJECT_SPEC_TEMPLATE });
-      notifyChanged();
-      context.open(r.id);
-    } catch (e) {
-      toast.push(messageOf(e), "error");
-    }
-  };
-
   return {
     uploading,
     upload,
-    startProject,
     pick: () => input.current?.click(),
-    newSpec: () => setAdding("spec"),
-    newLink: () => setAdding("link"),
+    newLink: () => setLinking(true),
     ui: (
       <>
         <input
@@ -92,8 +77,7 @@ export function useContextAdd(project: ProjectSummary) {
             e.target.value = "";
           }}
         />
-        {adding === "spec" && <NewSpecDialog projectId={project.id} onClose={() => setAdding(null)} />}
-        {adding === "link" && <NewLinkDialog projectId={project.id} onClose={() => setAdding(null)} />}
+        {linking && <NewLinkDialog projectId={project.id} onClose={() => setLinking(false)} />}
       </>
     ),
   };
@@ -105,7 +89,6 @@ export function ContextAddMenu({ add }: { add: ReturnType<typeof useContextAdd> 
       label="Add to Context"
       align="end"
       items={[
-        { label: "New .md file", icon: <FileText size={ICON_SM} strokeWidth={STROKE} />, onSelect: add.newSpec },
         { label: "Upload files", icon: <FileUp size={ICON_SM} strokeWidth={STROKE} />, onSelect: add.pick },
         { label: "Paste a link", icon: <Link2 size={ICON_SM} strokeWidth={STROKE} />, onSelect: add.newLink },
       ]}
@@ -115,49 +98,6 @@ export function ContextAddMenu({ add }: { add: ReturnType<typeof useContextAdd> 
         </IconButton>
       )}
     />
-  );
-}
-
-function NewSpecDialog({ projectId, onClose }: { projectId: string; onClose: () => void }) {
-  const { context } = useApp();
-  const [name, setName] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const file = specName(name);
-
-  async function submit(e: FormEvent) {
-    e.preventDefault();
-    if (!file) return setError("Enter a name.");
-    setBusy(true);
-    setError(null);
-    try {
-      const r = await api.contextAddSpec(projectId, { name, body: "" });
-      // It opens ready to type in.
-      specDraft.set(r.id, { text: "", base: 1, baseText: "" });
-      notifyChanged();
-      onClose();
-      context.open(r.id);
-    } catch (err) {
-      setError(messageOf(err));
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Dialog title="New .md file" onClose={onClose}>
-      <form className="col" style={{ gap: 16 }} onSubmit={submit}>
-        <Field label="Name" htmlFor="context-name" hint={file ? `Saved as ${file}. Everyone in the project can edit it.` : "Everyone in the project can edit it."}>
-          <TextInput id="context-name" value={name} maxLength={CONTEXT_LIMITS.nameChars} placeholder="Payment rules" onChange={(e) => setName(e.target.value)} data-autofocus />
-        </Field>
-        <ErrorLine>{error}</ErrorLine>
-        <div className="dialog-actions">
-          <Button onClick={onClose}>Cancel</Button>
-          <Button type="submit" variant="primary" busy={busy}>
-            Create
-          </Button>
-        </div>
-      </form>
-    </Dialog>
   );
 }
 
@@ -205,7 +145,13 @@ function NewLinkDialog({ projectId, onClose }: { projectId: string; onClose: () 
 
 // ------------------------------------------------------------------ the tab
 
+/** Starts a message in the open chat; the AI writes the specs from what the person says. */
+function tellTheAi(toast: ReturnType<typeof useToast>) {
+  if (!draftInOpenChat("Save this to Context. The project is about ")) toast.push("Open a chat first, then tell the AI there.", "info");
+}
+
 export function ContextBody({ project, add }: { project: ProjectSummary; add: ReturnType<typeof useContextAdd> }) {
+  const toast = useToast();
   const files = useContextFiles(project.id);
   const { specs, sources } = useMemo(() => groupContext(files.data ?? []), [files.data]);
 
@@ -215,9 +161,9 @@ export function ContextBody({ project, add }: { project: ProjectSummary; add: Re
       <div className="side-card-body folder-empty-body">
         <FileText size={22} strokeWidth={1.75} aria-hidden />
         <div className="strong">Nothing in Context yet</div>
-        <p className="small muted">Write down what this project is about, or drop files here. Everyone in {project.name} can read and edit it.</p>
-        <Button size="sm" variant="primary" onClick={() => void add.startProject()}>
-          Write {PROJECT_SPEC}
+        <p className="small muted">Tell the AI in chat what this project is about, or drop files here. Everyone in {project.name} can read it.</p>
+        <Button size="sm" variant="primary" onClick={() => tellTheAi(toast)}>
+          Tell the AI
         </Button>
         <Button size="sm" onClick={add.pick}>
           Add files
@@ -232,8 +178,8 @@ export function ContextBody({ project, add }: { project: ProjectSummary; add: Re
         <ContextRow key={f.id} project={project} file={f} line={f.summary || "Empty"} />
       ))}
       {!specs.some((f) => f.name === PROJECT_SPEC) && (
-        <button type="button" className="link-btn context-start small" onClick={() => void add.startProject()}>
-          Write {PROJECT_SPEC}
+        <button type="button" className="link-btn context-start small" onClick={() => tellTheAi(toast)}>
+          Tell the AI about this project
         </button>
       )}
       <h3 className="context-group small muted">Sources</h3>
@@ -515,6 +461,13 @@ function FileContent({ projectId, file, content, onEdit }: { projectId: string; 
     return (
       <div className="file-state">
         <p className="muted">This file can't be shown here. You can download it.</p>
+      </div>
+    );
+  }
+  if (/\.(md|markdown)$/i.test(file.name)) {
+    return (
+      <div className="file-markdown">
+        <Markdown text={content.body} />
       </div>
     );
   }
@@ -896,81 +849,5 @@ function SavedLine({ messageId, save }: { messageId: string; save: ContextSave }
         Undo
       </button>
     </div>
-  );
-}
-
-/** A message's words into a spec: at the end of one there is, or in a new one. */
-export function SaveToContextDialog({ project, text: initial, onClose }: { project: ProjectSummary; text: string; onClose: () => void }) {
-  const toast = useToast();
-  const files = useContextFiles(project.id);
-  const specs = useMemo(() => groupContext(files.data ?? []).specs, [files.data]);
-  const [picked, setPicked] = useState<string | null>(null);
-  const [name, setName] = useState("");
-  const [text, setText] = useState(initial.slice(0, CONTEXT_LIMITS.specChars));
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const target = picked ?? specs[0]?.id ?? "";
-
-  async function submit(e: FormEvent) {
-    e.preventDefault();
-    const words = text.trim();
-    if (!words) return setError("There is no text to save.");
-    if (!target && !specName(name)) return setError("Enter a name for the new file.");
-    setBusy(true);
-    setError(null);
-    try {
-      let saved = specs.find((f) => f.id === target)?.name ?? "";
-      if (!target) saved = (await api.contextAddSpec(project.id, { name, body: `${words}\n` })).name;
-      else {
-        for (let tries = 0; ; tries++) {
-          const now = await api.contextRead(project.id, target);
-          const body = now.body.trimEnd();
-          try {
-            await api.contextSave(project.id, target, `${body}${body ? "\n\n" : ""}${words}\n`, now.version);
-            break;
-          } catch (err) {
-            if (!(err instanceof ApiRequestError && err.code === "stale") || tries >= 3) throw err;
-          }
-        }
-      }
-      notifyChanged();
-      toast.push(`Saved to Context, ${saved}`);
-      onClose();
-    } catch (err) {
-      setError(messageOf(err));
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Dialog title="Save to Context" onClose={onClose}>
-      <form className="col" style={{ gap: 16 }} onSubmit={submit}>
-        <Field label="Text" htmlFor="context-save-text">
-          <textarea id="context-save-text" className="input context-save-text" rows={6} value={text} maxLength={CONTEXT_LIMITS.specChars} onChange={(e) => setText(e.target.value)} data-autofocus />
-        </Field>
-        <Field label="File" htmlFor="context-save-file">
-          <select id="context-save-file" className="input" value={target} onChange={(e) => setPicked(e.target.value)}>
-            {specs.map((f) => (
-              <option key={f.id} value={f.id}>
-                {f.name}
-              </option>
-            ))}
-            <option value="">New file…</option>
-          </select>
-        </Field>
-        {!target && (
-          <Field label="Name" htmlFor="context-save-name">
-            <TextInput id="context-save-name" value={name} maxLength={CONTEXT_LIMITS.nameChars} placeholder="Payment rules" onChange={(e) => setName(e.target.value)} />
-          </Field>
-        )}
-        <ErrorLine>{error}</ErrorLine>
-        <div className="dialog-actions">
-          <Button onClick={onClose}>Cancel</Button>
-          <Button type="submit" variant="primary" busy={busy} disabled={files.data === undefined}>
-            Save
-          </Button>
-        </div>
-      </form>
-    </Dialog>
   );
 }

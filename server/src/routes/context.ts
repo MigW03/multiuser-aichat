@@ -15,7 +15,6 @@ const UPLOADS_AT_ONCE = 3;
 
 const uuid = z.uuid();
 const version = z.number().int().min(1).max(1_000_000_000);
-const specBody = z.object({ name: z.string().min(1).max(200), body: z.string().max(CONTEXT_LIMITS.specChars * 2), unique: z.boolean().optional() });
 const linkBody = z.object({ url: z.string().min(1).max(CONTEXT_LIMITS.urlChars), name: z.string().max(CONTEXT_LIMITS.sourceNameChars).optional() });
 const saveBody = z.object({ body: z.string().max(CONTEXT_LIMITS.specChars * 2), baseVersion: version });
 const restoreBody = z.object({ version, baseVersion: version });
@@ -57,14 +56,6 @@ export function createContextRoutes(deps: { context?: ProjectContext; noRateLimi
     if (!parsed.success) throw new ContextError("invalid", "Invalid request.");
     return parsed.data;
   };
-
-  routes.post("/:id/context/specs", write, (c) =>
-    run(c, async () => {
-      const [user, project] = ids(c);
-      const { name, body, unique } = await bodyOf(c, specBody);
-      return c.json(await context.addSpec(user, project, name, body, { unique: unique ?? false }));
-    }),
-  );
 
   routes.post("/:id/context/links", write, (c) =>
     run(c, async () => {

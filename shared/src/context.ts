@@ -125,4 +125,6 @@ export type ContextSave = {
   c?: number;
   /** Taken back. */
   u?: true;
+  /** Taken back because it belongs to the chat's task only. */
+  k?: true;
 };

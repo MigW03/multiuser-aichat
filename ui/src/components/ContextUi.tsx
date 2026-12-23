@@ -790,31 +790,38 @@ export function ContextDropOverlay() {
 // ------------------------------------------------------------------ in the chat
 
 /** Under an answer: what the AI saved to Context, for everyone in the chat, with Undo. */
-export function SavedLines({ messageId, saves }: { messageId: string; saves: readonly ContextSave[] }) {
+export function SavedLines({ messageId, saves, hasTask = false }: { messageId: string; saves: readonly ContextSave[]; hasTask?: boolean }) {
   return (
     <div className="context-saves small muted">
       {saves.map((s, i) => (
-        <SavedLine key={`${s.id}:${i}`} messageId={messageId} save={s} />
+        <SavedLine key={`${s.id}:${i}`} messageId={messageId} save={s} hasTask={hasTask} />
       ))}
     </div>
   );
 }
 
-function SavedLine({ messageId, save }: { messageId: string; save: ContextSave }) {
+function SavedLine({ messageId, save, hasTask }: { messageId: string; save: ContextSave; hasTask: boolean }) {
   const { context } = useApp();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
-  const [undone, setUndone] = useState(false);
+  const [undone, setUndone] = useState<"undo" | "task" | null>(null);
   const more = (save.c ?? 1) - 1;
+  const undo = async (to: "undo" | "task") => {
+    setBusy(true);
+    try {
+      await api.undoContext(messageId, save.id, to === "task");
+      setUndone(to);
+      notifyChanged();
+    } catch (e) {
+      toast.push(messageOf(e), "error");
+    }
+    setBusy(false);
+  };
   if (save.u || undone) {
     return (
       <div>
-        Taken back from Context, {save.n}
-        {save.t && (
-          <>
-            : <s>{save.t}</s>
-          </>
-        )}
+        {save.k || undone === "task" ? "Only for this task now" : `Taken back from Context, ${save.n}`}
+        {save.t && (save.k || undone === "task" ? `: ${save.t}` : <>: <s>{save.t}</s></>)}
       </div>
     );
   }
@@ -830,22 +837,15 @@ function SavedLine({ messageId, save }: { messageId: string; save: ContextSave }
         {save.t || (save.was ? "removed" : "open")}
       </button>
       {more > 0 && ` and ${more} more`} ·{" "}
-      <button
-        type="button"
-        className="context-link"
-        disabled={busy}
-        onClick={async () => {
-          setBusy(true);
-          try {
-            await api.undoContext(messageId, save.id);
-            setUndone(true);
-            notifyChanged();
-          } catch (e) {
-            toast.push(messageOf(e), "error");
-          }
-          setBusy(false);
-        }}
-      >
+      {hasTask && !save.was && (
+        <>
+          <button type="button" className="context-link" disabled={busy} title="Take it out of Context and keep it with this chat's task" onClick={() => void undo("task")}>
+            Only this task
+          </button>{" "}
+          ·{" "}
+        </>
+      )}
+      <button type="button" className="context-link" disabled={busy} onClick={() => void undo("undo")}>
         Undo
       </button>
     </div>

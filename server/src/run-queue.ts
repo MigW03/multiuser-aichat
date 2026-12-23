@@ -25,6 +25,8 @@ import { APICallError, stepCountIs, streamText, type ModelMessage, type ToolSet 
 import { randomUUID } from "node:crypto";
 import { answerSlot } from "./answer-slot.ts";
 import { ASK_TOOL_NAMES, askInstructions, askTools, type CardUse } from "./ask-tools.ts";
+import { newDesignGate, TASK_TOOL_NAMES, taskInstructions, taskTools } from "./task-tools.ts";
+import { tasksFor } from "./tasks.ts";
 import { designAi } from "./design-events.ts";
 import { attachmentInstructions, attachmentTools } from "./attachment-tools.ts";
 import { createAttachments, createLinkBook } from "./attachments.ts";
@@ -309,6 +311,8 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
   const designs = { projectId: "", paths: new Set<string>() };
   /** The cards that go under this answer: questions, and conflicts with Context. */
   const cardUse: CardUse = { cards: [], asked: false };
+  /** What the prompt says about this chat's task. */
+  let taskNote = "";
   /** What this answer saved to the project's Context. It shows under the answer however the answer ends. */
   const contextUse: ContextToolUse = { saves: [...(assistant.meta?.context ?? [])], outside: false };
   const savedMeta = (): MessageMeta => (contextUse.saves.length ? { context: fitSaves(contextUse.saves).context } : {});
@@ -456,6 +460,14 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
         noting = noteTools(notesFor(db, chatId, projectId, authorId));
         promptContext = await loadPromptContext(projectContext, authorId, projectId);
         if (promptContext) knowing = { ...contextTools(projectContext, { userId: authorId, projectId }, contextUse, promptContext), ...askTools(projectContext, { userId: authorId, projectId }, cardUse) };
+        const tasks = tasksFor(chatId, authorId);
+        try {
+          taskNote = taskInstructions(await tasks.current());
+        } catch (e) {
+          // Without tasks the AI can still answer; the gate keeps new designs back by itself.
+          console.error("[task] could not load:", e instanceof Error ? e.message : "unknown error");
+        }
+        if (taskNote) knowing = { ...knowing, ...taskTools(tasks, cardUse) };
         // In the Project chat only, and never in a side chat: the AI may open a side chat, or offer one, as the project allows.
         if (chatRow?.is_main === true) {
           const { data: proj } = await db.from("projects").select("ai_side_chats").eq("id", projectId).maybeSingle();
@@ -476,6 +488,7 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
           attaching = attachmentTools(createAttachments(), { userId: authorId, projectId }, attachBook, attachUse);
           designs.projectId = projectId;
           designing = designTools(projectDesigns, { userId: authorId, projectId }, use, {
+            gate: newDesignGate(tasks),
             event: (path, state, version) => {
               if (state === "start") designs.paths.add(path);
               void designAi(projectId, { path, state, by: authorId, chatId, ...(version ? { version } : {}) });
@@ -516,7 +529,7 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
         return { servers: [] } as McpState;
       });
       if (localState.servers.length || remoteState.servers.length) {
-        const reserved = [...Object.keys(folder?.tools ?? {}), ...Object.keys(designing ?? {}), ...Object.keys(attaching?.tools ?? {}), ...Object.keys(noting ?? {}), ...CONTEXT_TOOL_NAMES, ...ASK_TOOL_NAMES, ...Object.keys(skilling ?? {}), "panel_list", "panel_draft", "panel_request_delete"];
+        const reserved = [...Object.keys(folder?.tools ?? {}), ...Object.keys(designing ?? {}), ...Object.keys(attaching?.tools ?? {}), ...Object.keys(noting ?? {}), ...CONTEXT_TOOL_NAMES, ...ASK_TOOL_NAMES, ...TASK_TOOL_NAMES, ...Object.keys(skilling ?? {}), "panel_list", "panel_draft", "panel_request_delete"];
         const localTools = localState.servers.length ? mcpTools((req: McpRequest, opts?: McpCallOptions) => mcpRelay.call(authorId, req, opts), localState, { reserved, signal: controller.signal, used: mcpUsed, ...(attaching ? { attach: { book: attachBook, saveFiles: attaching.saveToolFiles } } : {}) }) : {};
         const remoteTools = remoteState.servers.length ? mcpTools((req: McpRequest, opts?: McpCallOptions) => remoteMcp.call(authorId, req, opts), remoteState, { reserved: [...reserved, ...Object.keys(localTools)], signal: controller.signal, used: mcpUsed, ...(attaching ? { attach: { book: attachBook, saveFiles: attaching.saveToolFiles } } : {}) }) : {};
         connected = { tools: { ...localTools, ...remoteTools }, state: { servers: [...localState.servers, ...remoteState.servers] } };
@@ -567,7 +580,7 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
           streamError = error;
         },
         model,
-        instructions: `${instructions}${promptContext ? `\n\n${contextInstructions(promptContext, withTools)}` : ""}${withTools && knowing ? `\n\n${askInstructions}` : ""}${folder ? `\n\n${folderInstructions(folderName, withTools, folder.caps.edit, folder.caps.git, folder.caps.exec, folder.editState)}` : ""}${projectRules ? `\n\n${projectRules}` : ""}${typedSkills ? `\n\n${typedSkills}` : ""}${withTools && skilling ? `\n\n${skillMenu}` : ""}${withTools && designing ? `\n\n${designInstructions()}` : ""}${withTools && attaching ? `\n\n${attachmentInstructions()}` : ""}${designsOff ? `\n\n${designsOffInstructions()}` : ""}${withTools && connected ? `\n\n${mcpInstructions(connected.state, asker)}` : ""}${withTools && noting ? `\n\n${noteInstructions}` : ""}${withTools && reporting ? `\n\n${reportInstructions}` : ""}${withTools && sideChatting && sideChatMode ? `\n\n${sideChatInstructions(sideChatMode)}` : ""}${withTools && panelling ? `\n\n${panelInstructions(asker, panelLinks)}` : ""}${panelsOff ? `\n\n${panelsOffInstructions(asker)}` : ""}`,
+        instructions: `${instructions}${promptContext ? `\n\n${contextInstructions(promptContext, withTools)}` : ""}${withTools && knowing ? `\n\n${askInstructions}` : ""}${withTools && taskNote ? `\n\n${taskNote}` : ""}${folder ? `\n\n${folderInstructions(folderName, withTools, folder.caps.edit, folder.caps.git, folder.caps.exec, folder.editState)}` : ""}${projectRules ? `\n\n${projectRules}` : ""}${typedSkills ? `\n\n${typedSkills}` : ""}${withTools && skilling ? `\n\n${skillMenu}` : ""}${withTools && designing ? `\n\n${designInstructions()}` : ""}${withTools && attaching ? `\n\n${attachmentInstructions()}` : ""}${designsOff ? `\n\n${designsOffInstructions()}` : ""}${withTools && connected ? `\n\n${mcpInstructions(connected.state, asker)}` : ""}${withTools && noting ? `\n\n${noteInstructions}` : ""}${withTools && reporting ? `\n\n${reportInstructions}` : ""}${withTools && sideChatting && sideChatMode ? `\n\n${sideChatInstructions(sideChatMode)}` : ""}${withTools && panelling ? `\n\n${panelInstructions(asker, panelLinks)}` : ""}${panelsOff ? `\n\n${panelsOffInstructions(asker)}` : ""}`,
         messages,
         ...thinking,
         ...(Object.keys(providerOptions).length ? { providerOptions } : {}),

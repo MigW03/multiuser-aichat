@@ -23,6 +23,7 @@ import { mcpOauthPublic, mcpServers } from "./routes/mcp.ts";
 import { projects } from "./routes/projects.ts";
 import { smart } from "./routes/smart.ts";
 import { supabase } from "./routes/supabase.ts";
+import { tasks } from "./routes/tasks.ts";
 import { vercel } from "./routes/vercel.ts";
 import { recoverRuns } from "./run-queue.ts";
 import { missingR2, storageOn } from "./r2.ts";
@@ -83,6 +84,7 @@ app.route("/api/projects", vercel);
 app.route("/api/mcp", mcpServers);
 app.route("/api/chats", chats);
 app.route("/api/messages", messages);
+app.route("/api/tasks", tasks);
 app.route("/api/invites", invites);
 
 app.notFound((c) => c.json({ error: "Not found" }, 404));

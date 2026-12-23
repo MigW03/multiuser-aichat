@@ -1368,3 +1368,19 @@ button.tool-chip:hover { background: var(--t20); }
 .ask-option:hover:not(:disabled) { background: var(--hover-row); }
 .ask-option.on, .ask-option.on:hover:not(:disabled) { border-color: var(--p); background: var(--p); color: var(--p-fg); font-weight: 500; }
 .ask-side { padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+.task-title { font-size: 15px; }
+.task-title .ai-tag { vertical-align: 2px; }
+.task-lines { display: flex; flex-direction: column; gap: 2px; }
+.task-items { display: flex; flex-direction: column; gap: 4px; margin: 4px 0 0; padding: 0; list-style: none; }
+.task-items li { display: flex; gap: 8px; align-items: baseline; }
+.task-items input { flex: none; margin: 0; accent-color: var(--p); pointer-events: none; transform: translateY(2px); }
+.task-guess { padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--warning-tint); }
+.task-make { align-items: center; }
+.ask-card.checked { gap: 8px; }
+.task-chip { flex: 0 1 auto; min-width: 0; }
+/* Beside an open design the chat is narrow: the task stays readable, the rest gives way. */
+.chat-header.tight .group-chip { display: none; }
+.chat-header.tight .tight-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.chat-header.tight:has(.task-chip) .chat-title h1 { display: none; }
+.chat-header.tight .task-chip { flex: none; }
+.task-dialog { display: flex; flex-direction: column; gap: 14px; overflow-wrap: anywhere; }

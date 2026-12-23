@@ -1,4 +1,4 @@
-import { CONTEXT_LIMITS, contextUrl, merge3, mergedText, PROJECT_SPEC, redactSecrets, specName, specSummary, isHiddenName, type ContextContent, type ContextKind, type ContextVersionList } from "@mc/shared";
+import { CONTEXT_LIMITS, contextUrl, merge3, mergedText, PROJECT_SPEC, redactSecrets, specName, specSummary, isHiddenName, type ContextContent, type ContextKind, type ContextVersionList, withoutMark } from "@mc/shared";
 import { randomUUID } from "node:crypto";
 import { attachmentName } from "./attachments.ts";
 import { containsSecret } from "./file-scan.ts";
@@ -277,6 +277,15 @@ export function createProjectContext(deps: { db?: ContextDb; store?: () => Objec
           if (!(e instanceof ContextError && e.code === "stale") || tries >= 3) throw e;
         }
       }
+    },
+
+    /** The lines a save added to a spec, without list marks and headings: what it said, in full. */
+    async savedLines(userId: string, projectId: string, fileId: string, from: number, to: number): Promise<string[]> {
+      const row = await find(userId, projectId, fileId);
+      const [before, after] = await Promise.all([from === 0 ? "" : db.body(row.id, from), db.body(row.id, to)]);
+      if (before === null || after === null) throw new ContextError("not_found", "That version is no longer kept.");
+      const had = new Set(before.split("\n").map((l) => l.trim()));
+      return after.split("\n").filter((l) => l.trim() && !had.has(l.trim()) && !/^\s*#/.test(l)).map(withoutMark);
     },
 
     /** Puts `next` where `old` stands in a spec, in a person's name. Refused when `old` is not there exactly once any more. */

@@ -16,6 +16,8 @@ const KNOWN: Record<string, [ContentfulStatusCode, string]> = {
   design_exists: [409, "A design with that name already exists. Pick another name."],
   stale: [409, "The design changed since it was opened. It was reloaded."],
   invalid_scope: [400, "Invalid request."],
+  task_not_waiting: [409, "That task was already started or ended."],
+  task_not_active: [409, "That task isn't running."],
   not_allowed: [403, "AI side chats aren't allowed here. They may be switched off in Project settings."],
   limit_person: [429, "Too many side chats were opened for this person in the last hour. Try again later."],
   limit_report: [429, "That side chat already reported three times in the last hour."],

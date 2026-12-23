@@ -1,4 +1,4 @@
-import { canManagePeople, CARD_LIMITS, DEFAULT_CHAT_TITLE, IMAGE_LIMITS, IMAGE_ONLY_TEXT, isExcerptOf, isLocalProvider, isPlanProvider, keepMark, LIMITS, parseDesignMarker, PROVIDER_IDS, PROVIDER_LABELS, REASONING_LEVELS, splitCards, withCards, type EditMessageResponse, type MessageMeta, type ImageUrlsResponse, type Role, type SendMessageResponse, type SkipReason } from "@mc/shared";
+import { canManagePeople, CARD_LIMITS, DEFAULT_CHAT_TITLE, IMAGE_LIMITS, IMAGE_ONLY_TEXT, isExcerptOf, isLocalProvider, isPlanProvider, keepMark, LIMITS, parseDesignMarker, PROVIDER_IDS, PROVIDER_LABELS, REASONING_LEVELS, splitCards, TASK_LIMITS, withCards, type EditMessageResponse, type MessageMeta, type ImageUrlsResponse, type Role, type SendMessageResponse, type SkipReason } from "@mc/shared";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { rateLimit, type AuthVars } from "../auth.ts";
@@ -11,6 +11,7 @@ import { COMPACT_LOCK_SECONDS, compactChat } from "../compaction.ts";
 import { ContextError, createProjectContext } from "../project-context.ts";
 import { processChatQueue, stopRun } from "../run-queue.ts";
 import { admin } from "../supabase.ts";
+import { chatTask } from "../tasks.ts";
 import { createInviteFor, listInvitesFor } from "./invites.ts";
 
 const projectContext = createProjectContext();
@@ -355,7 +356,8 @@ messages.post("/:id/dismiss-side-chat", rateLimit("side-chat", 10, 60_000), asyn
 
 // Takes back what the AI saved to the project's Context in one answer: one file of it. Any member may, as with any edit there. What
 // was saved is read from the message (which only the server writes), never from the request.
-const undoBody = z.object({ file: z.uuid() });
+// With `task`, it belongs to the chat's task only: it moves there.
+const undoBody = z.object({ file: z.uuid(), task: z.literal(true).optional() });
 messages.post("/:id/undo-context", rateLimit("undo-context", 30, 60_000), async (c) => {
   const id = c.req.param("id");
   const parsed = undoBody.safeParse(await c.req.json().catch(() => null));
@@ -370,7 +372,17 @@ messages.post("/:id/undo-context", rateLimit("undo-context", 30, 60_000), async 
   const at = (meta.context ?? []).findIndex((s) => s.id === parsed.data.file && !s.u);
   const save = meta.context?.[at];
   if (!projectId || !save) return c.json({ error: NOT_FOUND }, 404);
+  const task = parsed.data.task ? await chatTask(row.chat_id as string).catch(() => null) : null;
+  if (parsed.data.task && !task) return c.json({ error: "This chat has no task." }, 409);
   try {
+    // Written to the task first: if taking it out of Context fails after that, nothing is lost.
+    if (task) {
+      for (const line of (await projectContext.savedLines(userId, projectId, save.id, save.from, save.to)).slice(0, 5)) {
+        if (task.brief.notes?.includes(line.slice(0, TASK_LIMITS.noteChars).trim())) continue;
+        const { error } = await admin.rpc("app_task_note", { p_user: userId, p_task: task.id, p_note: line.slice(0, TASK_LIMITS.noteChars) });
+        if (error) return dbError(c, error);
+      }
+    }
     // Saves to one file that others' saves came between are separate entries; each is taken back on its own.
     await projectContext.undoSave(userId, projectId, save.id, save.from, save.to);
   } catch (e) {
@@ -378,7 +390,7 @@ messages.post("/:id/undo-context", rateLimit("undo-context", 30, 60_000), async 
     console.error("[context] undo:", e instanceof Error ? e.message : "unknown error");
     return c.json({ error: "That could not be undone. Try again in a moment." }, 502);
   }
-  const { error } = await admin.from("messages").update({ meta: { ...meta, context: meta.context!.map((s, i) => (i === at ? { ...s, u: true } : s)) } }).eq("id", id);
+  const { error } = await admin.from("messages").update({ meta: { ...meta, context: meta.context!.map((s, i) => (i === at ? { ...s, u: true, ...(task ? { k: true } : {}) } : s)) } }).eq("id", id);
   return error ? dbError(c, error) : c.json({ ok: true });
 });
 

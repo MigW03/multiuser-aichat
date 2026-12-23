@@ -100,6 +100,7 @@ Two setups work, and each has its own `vercel.json`:
 | `web` | `web/vercel.json` | Turn on **Include source files outside of the Root Directory in the Build Step** (Project Settings > General). The build imports `ui/` and `shared/` from the repo root. |
 | repo root (empty) | `vercel.json` | Builds the `web` workspace and publishes `web/dist`. |
 
+Both build with `web/vercel-build.sh`, which points the `dev` branch at the live server so it can be tested before main.
 Both install with `npm ci` from the repo root and skip the Electron binary download. Use Node 22.12 or newer (Vercel's
 default 24.x is fine). Set these under Project Settings > Environment Variables (they are public, baked into the bundle at
 build time, so **redeploy after changing them**):

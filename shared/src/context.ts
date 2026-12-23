@@ -97,6 +97,35 @@ export function specSummary(body: string): string {
   return clip(sections.length > 0 ? sections.join(", ") : first, CONTEXT_LIMITS.summaryChars);
 }
 
+const GOAL = /\b(goals?|objectives?|purpose|aims?|mission|objetivos?|metas?|prop[oó]sito)\b/i;
+
+/** What project.md says the project is for, in one line: the first text under its goal section, else its first text. */
+export function projectGoal(body: string): string {
+  let inGoal = false;
+  let first = "";
+  let fence = false;
+  for (const raw of body.slice(0, CONTEXT_LIMITS.specChars).split("\n")) {
+    if (/^\s*(```|~~~)/.test(raw)) {
+      fence = !fence;
+      continue;
+    }
+    if (fence) continue;
+    const heading = raw.match(/^#{1,6}\s(.*)$/);
+    if (heading) {
+      inGoal = GOAL.test(plain(heading[1]!));
+      continue;
+    }
+    const text = plain(raw.replace(/^\s*(?:[-*+]|\d+[.)])\s/, ""));
+    if (!text) continue;
+    if (inGoal) return clip(text, CONTEXT_LIMITS.summaryChars);
+    first ||= text;
+  }
+  return clip(first, CONTEXT_LIMITS.summaryChars);
+}
+
+/** The line kept beside a spec in the list. project.md shows the project's goal: the home screen reads it from there. */
+export const specLine = (name: string, body: string) => (name === PROJECT_SPEC ? projectGoal(body) : specSummary(body));
+
 /** A web link as it may be saved: https, no sign-in in it. Null when it is not one. */
 export function contextUrl(input: string): string | null {
   const text = input.trim();

@@ -10,6 +10,7 @@ import { draftInOpenChat } from "../lib/drafts.ts";
 import { listTime } from "../lib/time.ts";
 import { supabase } from "../supabase.ts";
 import { ConfirmDialog, RenameDialog } from "./Dialogs.tsx";
+import { useFillFromProject } from "./StartProject.tsx";
 import { Button, Dialog, ErrorLine, Field, ICON, ICON_SM, IconButton, Menu, Spinner, STROKE, TextInput, useToast } from "./kit.tsx";
 import { Markdown } from "./Markdown.tsx";
 
@@ -153,6 +154,7 @@ function tellTheAi(toast: ReturnType<typeof useToast>) {
 export function ContextBody({ project, add }: { project: ProjectSummary; add: ReturnType<typeof useContextAdd> }) {
   const toast = useToast();
   const files = useContextFiles(project.id);
+  const filling = useFillFromProject(project.id);
   const { specs, sources } = useMemo(() => groupContext(files.data ?? []), [files.data]);
 
   if (files.data === undefined) return <div className="folder-loading">{files.error ? <span className="small muted">{files.error}</span> : <Spinner />}</div>;
@@ -168,6 +170,9 @@ export function ContextBody({ project, add }: { project: ProjectSummary; add: Re
         <Button size="sm" onClick={add.pick}>
           Add files
         </Button>
+        <button type="button" className="link-btn small" disabled={filling.busy} onClick={() => void filling.fill()} title="The AI reads this project's chats, notes and designs">
+          Fill from this project
+        </button>
       </div>
     );
   }

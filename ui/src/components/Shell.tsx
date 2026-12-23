@@ -27,6 +27,7 @@ import { ResetPassword } from "./Auth.tsx";
 import { ChatView } from "./ChatView.tsx";
 import { InviteDialog, type InviteTarget } from "./Dialogs.tsx";
 import { Landing } from "./EmptyStates.tsx";
+import { Home } from "./Home.tsx";
 import { ApprovalDock } from "./Changes.tsx";
 import { ContextPanel } from "./ContextUi.tsx";
 import { DesignPanel } from "./design/DesignPanel.tsx";
@@ -152,9 +153,9 @@ export function Shell({ userId }: { userId: string }) {
   const mainChat = landing ? mainChatOf(chats.data, projectId) : null;
   const activeChatId = route.name === "homeChat" ? route.chatId : route.name === "project" ? (route.chatId ?? mainChat?.id ?? null) : null;
   const settingsOpen = route.name === "project" && route.view === "settings";
-  // On a small screen the list is the first thing you see until you open a chat.
+  // On a small screen a project's list of chats is the first thing you see until you open one. Home shows the projects itself.
   useEffect(() => {
-    if (narrow) setDrawer(activeChatId === null && !settingsOpen);
+    if (narrow) setDrawer(route.name === "project" && activeChatId === null && !settingsOpen);
   }, [narrow, activeChatId, settingsOpen, route.name, projectId]);
 
   // The right column (shared folder): open by default and remembered on wide screens; on a small screen a drawer that starts closed.
@@ -352,12 +353,12 @@ export function Shell({ userId }: { userId: string }) {
       if (!NEW_CHAT_SHORTCUT.matches(e) || e.repeat || !me) return;
       e.preventDefault();
       if (document.querySelector('[role="dialog"][aria-modal="true"], [role="menu"]')) return;
-      const fresh = route.name === "home" || (route.name === "project" && route.draft && !route.view);
+      const fresh = (route.name === "home" && route.draft) || (route.name === "project" && route.draft && !route.view);
       if (fresh) {
         document.querySelector<HTMLTextAreaElement>(".composer-input textarea")?.focus();
         return;
       }
-      if (route.name === "homeChat") navigate({ name: "home" });
+      if (route.name === "homeChat" || route.name === "home") navigate({ name: "home", draft: true });
       else if (route.name === "project") navigate({ name: "project", projectId: route.projectId, chatId: null, draft: true });
       else return;
       if (narrow) setDrawer(false);
@@ -454,14 +455,14 @@ export function Shell({ userId }: { userId: string }) {
   } else if (landing && chats.data?.every((c) => c.project_id === projectId) !== true) {
     // The chats of this project are still loading (or the list on screen is still the last project's).
     main = <Loading />;
+  } else if (route.name === "home" && !route.draft) {
+    main = <Home projects={projects.data} chats={chats.data} leftCollapsed={leftOff} onShowLeft={showLeftNow} />;
   } else {
     main = (
       <Landing
         key={project?.id ?? "home"}
         project={project}
         people={(members.data as Person[] | undefined) ?? []}
-        hasChat={(chats.data?.length ?? 0) > 0}
-        hasProject={(projects.data?.length ?? 0) > 0}
         leftCollapsed={leftOff}
         onShowLeft={showLeftNow}
       />
@@ -471,7 +472,7 @@ export function Shell({ userId }: { userId: string }) {
   return (
     <AppContext.Provider value={ctx}>
       <div className={`app ${narrow ? "narrow" : ""}`} style={narrow ? undefined : ({ "--left-width": `${left.width}px`, "--right-width": `${right.width}px` } as CSSProperties)}>
-        {narrow && drawer && <div className="drawer-backdrop" onClick={() => activeChatId && setDrawer(false)} />}
+        {narrow && drawer && <div className="drawer-backdrop" onClick={() => (activeChatId || !projectId) && setDrawer(false)} />}
         {showLeft && (
           <div className={narrow ? "drawer" : "left-slot"}>
             <LeftPanel

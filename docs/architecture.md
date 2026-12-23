@@ -88,13 +88,37 @@ permissions but stores no file contents. The project sees one top level made of 
 - **Known limit:** if an owner's app is offline when the host or an admin removes one of their items, the app reports it
   again when it next connects (as a new request for a member, or approved at once for an admin or the host).
 
+## What the AI may do in a shared folder (2026-12-23, replaces the separate switches)
+
+One choice per project, made by the person who shares the folder, kept on their computer (`shared-folders.json`), asked
+once after the first share and changed in Project settings. **Read only** (the start), **Work freely** (recommended) or
+**Ask every time**. Giving more than reading is confirmed in a window the app shows itself. The rule looks at what is done,
+not at who asked in the chat; what needs a yes goes to the person who shares the folder.
+
+- **Work freely** (`desktop/src/folder-auto.ts`): what can be undone happens at once. Files: every edit, new file and
+  replaced file, except files that run by themselves (`RUNS_BY_ITSELF`: CI, git hooks, package.json, editor tasks). Git:
+  add, commit, new branch; `git_restore` asks. Commands: `command-policy.ts` reads the command word by word and lets
+  through an allow-list (reading inside the folder, package.json scripts, known checkers the project has installed, local
+  git), joined by `&&`, `||`, `;` and `|`. Everything else asks: deleting, installing, the network, sudo, paths outside
+  the folder or hidden, code inside a command, substitutions, and any program it does not know. Windows always asks.
+- **What asks there is one click** in the approval dock: Run / Always allow (only for plain commands) / No, do this
+  instead. What the person writes with a no goes back to the AI with the tool result.
+- **Undo** (`desktop/src/folder-undo.ts`): each request carries the answer's id, and the app keeps the text before and
+  after for each file an answer changed (memory only, the newest 50 answers). The answer shows one line ("2 files changed
+  +3 −1 · Ran npm test") and, on the owner's computer, See changes and Undo. A file goes back only while it is exactly what
+  the AI left. Commands and commits are not undone.
+- **Ask every time** is what the sections below describe: every change and command waits, and a command is confirmed
+  once more in the app's own window. Choices made with the older switches count as this one, never as Work freely.
+- **No sandbox.** A test or a build runs code the AI may just have written, with the owner's rights, and anyone in the
+  project can ask the AI. Decided by Miguel on 2026-12-23; the window that turns it on says so.
+
 ## AI file edits (built 2026-10-19; git below; commands are the next phase)
 
 Follows opencode's `edit` and `write` tools (names, inputs, tolerant matching) with one forced difference: opencode asks
 the person at the terminal, but here several people share a chat and the files sit on the host's computer. So a change
 is only a **proposal**, and the host's desktop app is the only thing that can write it.
 
-- **Off by default.** The host switches "Let the AI propose file changes" on in Project settings (project menu > Project settings, a page that replaces the chat area; more settings go there later). The choice
+- **Off by default.** The host chooses Work freely or Ask every time in Project settings (project menu > Project settings). The choice
   lives on the host's computer (same file as the folder link) and is reported to the server on connect. No database
   change. Only then do project chats get `edit` and `write`.
 - **Flow.** AI calls `edit` (read-first rule, as in opencode) -> server relay request (`edit` / `write`, long timeout) ->
@@ -109,15 +133,15 @@ is only a **proposal**, and the host's desktop app is the only thing that can wr
 - **Blocked paths stay blocked.** Same rules as reads (no `..`, no symlinks, nothing hidden: `.env`, keys, `.git`,
   `node_modules`, build folders), plus: no device names, no trailing dots or spaces, a file that holds a secret-shaped
   string cannot be edited (the mask would be written into it), and new text that looks like a secret is refused.
-- **Limits.** 3 open proposals per project, 30 per 10 minutes, 5 minutes to decide, cancelled by Stop / app quit /
+- **Limits.** 3 open proposals per project, 150 per 10 minutes, 5 minutes to decide, cancelled by Stop / app quit /
   disconnect / unlinking. Edit text 200k chars, new file 500k chars, files up to 2 MB, plain UTF-8 only. A run that may
-  propose changes gets a 20 minute lock and 25 steps instead of 5 minutes and 10.
+  propose changes gets a 20 minute lock and 25 steps (60 with commands) instead of 5 minutes and 10.
 - **Visible.** The answer shows "Changed src/a.ts" (kept in the answer's meta, within its 1 KB jsonb check) next to
   "Read N files". Cards for files that run code (CI config, `package.json`, shell scripts) carry an extra warning.
 
 ## Git (built 2026-10-19)
 
-A second host switch, "Let the AI use git" (Project settings), also off by default and stored on the host's computer.
+Part of the same choice (see "What the AI may do in a shared folder").
 It covers the shared folder when it is a git repository (one shared folder, or `path` names which of several).
 
 - **Reads, no prompt:** `git_status`, `git_diff` (worktree, staged or head), `git_log`, `git_show`, and for members a
@@ -130,7 +154,7 @@ It covers the shared folder when it is a git repository (one shared folder, or `
   build output): status entries and whole file sections of a diff are dropped (a header git had to quote is dropped
   too); output passes the secret masking; `show` takes commits only (never a blob, which would print any file);
   git's own error text never leaves the host's computer.
-- **Writes, always asked:** `git_add`, `git_commit`, `git_restore`, `git_branch` (a new branch, `switch -c`) are
+- **Writes (each asks, unless the AI works freely):** `git_add`, `git_commit`, `git_restore`, `git_branch` (a new branch, `switch -c`) are
   proposals like edits: the host sees the exact command and what it changes (files to add; message and staged diff for
   a commit; the diff that would be lost for a restore, flagged as destructive) and clicks Approve in the app. Sealed to
   the state the host saw (the status, or HEAD plus the index, or the diff): a changed repository is refused. Add leaves
@@ -140,10 +164,8 @@ It covers the shared folder when it is a git repository (one shared folder, or `
 
 ## Commands (built 2026-10-19)
 
-A third host switch, "Let the AI propose commands" (Project settings), off by default, stored on the host's computer.
-Turning it on is confirmed in a window the app itself shows (the page cannot click it). The AI gets one tool, `bash`
-(command, description, workdir, timeoutSec: opencode's shape), and **every command asks, every time**: no "always
-allow", no pattern allow-list, no auto mode.
+Part of the same choice. The AI gets one tool, `bash` (command, description, workdir, timeoutSec: opencode's shape). With
+Ask every time, **every command asks**, except one the person chose to always allow (exact text, exact folder, 30 days).
 
 - **Approval:** the proposal appears in the approval dock with the exact command, folder, time limit, what the AI says
   it is for, and warnings from a pattern list (deletes files, network or installs, privileges, secrets or environment,
@@ -159,7 +181,7 @@ allow", no pattern allow-list, no auto mode.
   the first 30k and last 20k characters, terminal escape sequences and control characters are removed, secret-shaped text is
   masked, and the AI receives it fenced as data.
 - **No sandbox.** An approved command runs with the host's own rights and can read or change anything the host can,
-  including files outside the shared folder and files the shared folder hides. The approval is the only barrier, which
+  including files outside the shared folder and files the shared folder hides. With Ask every time the approval is the only barrier, which
   is why the command, folder and time limit are fixed when proposed and the host confirms twice. A macOS or Windows
   sandbox is a possible later step.
 

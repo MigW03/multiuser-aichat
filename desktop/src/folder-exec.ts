@@ -22,6 +22,8 @@ export type ExecStaged = {
   id: string;
   exec: true;
   change: ChangePreview;
+  /** The shared folder (or the folder of a shared file) it runs under. */
+  root: string;
   /** The folder it runs in (a rule for "always allow" is tied to it). */
   cwd: string;
   /** Runs the approved command. `onStart` hands out a way to stop it. */
@@ -140,6 +142,7 @@ export async function stageExec(items: Item[], req: Loose): Promise<ExecStaged> 
     id,
     exec: true,
     change,
+    root: dir.root,
     cwd: dir.cwd,
     run: async (onStart) => {
       // Look again: the folder may have been replaced by a link since the proposal was made.

@@ -357,7 +357,7 @@ describe("AI changes", () => {
     const c = await connect("host-token", P2);
     await c.first();
     answerWith(c.ws, () => ({ ok: true, result: { path: "a.ts", created: false, added: 1, removed: 1 } }));
-    for (let i = 0; i < 30; i++) await relay.callOwner(P2, "host", edit);
+    for (let i = 0; i < 150; i++) await relay.callOwner(P2, "host", edit);
     await assert.rejects(relay.callOwner(P2, "host", edit), (e: unknown) => e instanceof RelayError && e.kind === "busy" && /Too many/.test(e.message));
     await relay.callOwner(P2, "host", { op: "list", path: "" }).catch(() => undefined); // reads are not limited
     c.ws.close();

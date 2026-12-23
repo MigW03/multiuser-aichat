@@ -9,7 +9,7 @@ import { useLongPress, useOnline, useTouch } from "../lib/hooks.ts";
 import { editableWords } from "../lib/messageEdit.ts";
 import { chipFileNames, TOOL_CHIPS_SHOWN, toolChips } from "../lib/toolChips.ts";
 import { dayLabel, formatTime, sameDay } from "../lib/time.ts";
-import { ProposalCards } from "./Changes.tsx";
+import { AnswerWorkLine, ProposalCards, WorkSoFar } from "./Changes.tsx";
 import { EggLoader, useElapsed } from "./EggLoader.tsx";
 import { AnswerBody } from "../genui/AnswerBody.tsx";
 import { Markdown } from "./Markdown.tsx";
@@ -587,6 +587,7 @@ function AssistantMessage(props: RowProps) {
         {!streaming && !failed && <DesignCards m={m} />}
         {!streaming && !failed && <FileChips text={text} except={m} />}
         {streaming && <ProposalCards proposals={Object.values(props.proposals).filter((p) => p.messageId === m.id)} />}
+        {streaming ? <WorkSoFar proposals={Object.values(props.proposals).filter((p) => p.messageId === m.id)} /> : <AnswerWorkLine messageId={m.id} meta={m.meta} projectId={props.projectId ?? null} />}
         {!streaming && !failed && (
           <div className={`msg-actions ${isLatestAnswer ? "show" : ""}`}>
             <button type="button" className="act reply" onClick={() => props.onReply(m)}>

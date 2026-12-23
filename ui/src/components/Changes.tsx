@@ -1,9 +1,10 @@
-import { classifyCommand, RISKY_FILE, type ChangePreview } from "@mc/shared";
+import { classifyCommand, FOLDER_LIMITS, RISKY_FILE, type ChangePreview, type MessageMeta } from "@mc/shared";
 import { Check, FilePen, FilePlus, GitBranch, Hourglass, Maximize2, Minimize2, ShieldCheck, Terminal, TriangleAlert, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { folderBridge, useAutoRan, useHostApprovals, type AutoRan, type PendingChange } from "../lib/folder.ts";
+import { askWhy, workOf, workSoFar, type AnswerWork } from "../lib/answerWork.ts";
+import { folderBridge, useAnswerChanges, useAutoRan, useHostApprovals, type AutoRan, type PendingChange } from "../lib/folder.ts";
 import { createPortal } from "react-dom";
-import { Button, ICON_SM, IconButton, STROKE } from "./kit.tsx";
+import { Button, Dialog, ICON_SM, IconButton, STROKE, useToast } from "./kit.tsx";
 import type { Proposal } from "./useChatRoom.ts";
 
 // AI changes to the shared files. Everybody in the chat sees what the AI proposes (a diff). Only the person who shares the files decides, and
@@ -85,7 +86,8 @@ const OUTCOME: Record<NonNullable<Proposal["outcome"]>, string> = {
 };
 
 /** What the people in the chat see while the answer is being written: each change the AI proposed, and how it ended. */
-export function ProposalCards({ proposals }: { proposals: Proposal[] }) {
+export function ProposalCards({ proposals: all }: { proposals: Proposal[] }) {
+  const proposals = all.filter((p) => !p.change.auto || (p.outcome && p.outcome !== "applied")); // what did not ask is in the one line (WorkSoFar)
   if (proposals.length === 0) return null;
   return (
     <div className="proposals">
@@ -98,7 +100,7 @@ export function ProposalCards({ proposals }: { proposals: Proposal[] }) {
             </span>
             <Stats change={p.change} />
             <span className={`chip ${p.outcome === "applied" ? "accent" : ""}`}>
-              {p.outcome ? (p.outcome === "applied" && p.change.auto ? (p.change.kind === "exec" ? "Ran without asking" : "Saved without asking") : p.outcome === "applied" && (p.change.kind === "git" || p.change.kind === "exec") ? "Approved and run" : OUTCOME[p.outcome]) : (
+              {p.outcome ? (p.outcome === "applied" && (p.change.kind === "git" || p.change.kind === "exec") ? "Approved and run" : OUTCOME[p.outcome]) : (
                 <>
                   <Hourglass size={12} strokeWidth={STROKE} aria-hidden /> Waiting for the owner
                 </>
@@ -209,7 +211,6 @@ function PendingCard({ item, projectName, view, setView }: { item: PendingChange
       {item.reason && (
         <p className="small ask-reason" role="note">
           {item.reason}
-          {c.kind === "exec" && item.unreviewed && item.unreviewed.length > 0 ? " Approving this command marks them reviewed: checks run without asking again until the AI saves another file." : ""}
         </p>
       )}
       {c.kind === "exec" ? (
@@ -254,7 +255,7 @@ function PendingCard({ item, projectName, view, setView }: { item: PendingChange
   return expanded ? createPortal(<div className="dock-backdrop">{card}</div>, document.body) : card;
 }
 
-/** Something that just happened without asking: a command a rule matched or the owner let through, or an edit saved. Shown so it never happens unseen. */
+/** A command an always-allow rule ran without asking. Shown so it never happens unseen. */
 function AutoRanRow({ ran, projectName, dismiss }: { ran: AutoRan; projectName: string; dismiss: () => void }) {
   const allow = folderBridge()?.allow;
   const [error, setError] = useState<string | null>(null);
@@ -267,23 +268,13 @@ function AutoRanRow({ ran, projectName, dismiss }: { ran: AutoRan; projectName: 
       setError("Could not revoke it.");
     }
   }
-  const edit = ran.kind === "edit";
   return (
-    <section className="dock-card dock-ran" aria-label={edit ? "A file was saved without asking" : "A command ran without asking"}>
+    <section className="dock-card dock-ran" aria-label="A command ran without asking">
       <header>
-        {edit ? <FilePen size={ICON_SM} strokeWidth={STROKE} aria-hidden /> : <Terminal size={ICON_SM} strokeWidth={STROKE} aria-hidden />}
+        <Terminal size={ICON_SM} strokeWidth={STROKE} aria-hidden />
         <span className="grow">
-          {edit ? (
-            <>
-              {ran.ok ? "Saved" : "Tried to save"} without asking: <code>{ran.path}</code> <span className="diff-stats small"><span className="add">+{ran.added ?? 0}</span> <span className="del">−{ran.removed ?? 0}</span></span>
-              <span className="muted"> · {projectName}</span>
-            </>
-          ) : (
-            <>
-              {ran.ok ? "Ran" : "Tried to run"} without asking: <code>{ran.command}</code>
-              <span className="muted"> · {ran.folder || projectName}</span>
-            </>
-          )}
+          {ran.ok ? "Ran" : "Tried to run"} without asking: <code>{ran.command}</code>
+          <span className="muted"> · {ran.folder || projectName}</span>
         </span>
         {ran.ruleId && (
           <Button size="sm" onClick={() => void revoke()}>
@@ -294,15 +285,203 @@ function AutoRanRow({ ran, projectName, dismiss }: { ran: AutoRan; projectName: 
           <X size={ICON_SM} strokeWidth={STROKE} />
         </IconButton>
       </header>
-      <p className="small muted">
-        {edit
-          ? `The AI's edit was saved at once because you chose that for ${projectName}. Change this in Project settings.`
-          : ran.kind
-            ? `A safe command, run at once because you chose that for ${projectName}. Change this in Project settings.`
-            : `You always allowed this exact command in ${projectName}. Revoke makes it ask every time again.`}
-      </p>
+      <p className="small muted">You always allowed this exact command in {projectName}. Revoke makes it ask every time again.</p>
       {error && <p className="small risky">{error}</p>}
     </section>
+  );
+}
+
+/** One waiting thing where the AI works freely: what, why it asks, and one click. "No" can say what to do instead. */
+function AskCard({ item, projectName }: { item: PendingChange; projectName: string }) {
+  const bridge = folderBridge();
+  const c = item.change;
+  const [busy, setBusy] = useState(false);
+  const [instead, setInstead] = useState<string | null>(null);
+  const why = askWhy(item.reason);
+  const exec = c.kind === "exec";
+
+  async function decide(approve: boolean, extra?: { always?: boolean; note?: string }) {
+    setBusy(true);
+    try {
+      await bridge?.decide?.(item.projectId, item.id, approve, extra);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="dock-card ask" aria-label={exec ? "A command waits for you" : `A change to ${c.path} waits for you`}>
+      <header>
+        <span className="grow">
+          <b>{exec ? "Run this on your computer?" : c.kind === "git" ? (c.destructive ? "Throw these changes away?" : `Run ${c.path}?`) : `${c.created ? "Create" : "Change"} ${c.path}?`}</b> {why && <span className="muted small">{why}</span>}
+        </span>
+        <Stats change={c} />
+      </header>
+      {exec ? (
+        <>
+          <pre className="git-command exec-command">{c.command}</pre>
+          {c.script && (
+            <p className="small muted">
+              Runs <code>{c.script.body}</code>
+              {c.script.around?.map((a) => (
+                <span key={a}>
+                  {" "}
+                  and <code>{a}</code>
+                </span>
+              ))}{" "}
+              until you stop it.
+            </p>
+          )}
+        </>
+      ) : (
+        <>
+          {c.command && <code className="git-command">{c.command}</code>}
+          <DiffView diff={c.diff} cut={c.cut} />
+        </>
+      )}
+      <p className="small muted">
+        {c.script ? "You pressed Run" : `Asked by ${item.askedBy}`} · {c.workdir || projectName}
+        {c.note ? ` · ${c.note}` : ""}
+      </p>
+      {instead === null ? (
+        <div className="row">
+          <Button size="sm" variant="primary" disabled={busy} onClick={() => void decide(true)}>
+            {exec ? "Run" : c.destructive ? "Throw away" : c.kind === "git" ? "Run" : "Save it"}
+          </Button>
+          {exec && item.canAlwaysAllow && (
+            <Button size="sm" disabled={busy} title="This exact command, in this folder, for 30 days" onClick={() => void decide(true, { always: true })}>
+              Always allow
+            </Button>
+          )}
+          {c.script ? (
+            <Button size="sm" disabled={busy} onClick={() => void decide(false)}>
+              Cancel
+            </Button>
+          ) : (
+            <Button size="sm" disabled={busy} onClick={() => setInstead("")}>
+              No, do this instead…
+            </Button>
+          )}
+        </div>
+      ) : (
+        <form
+          className="row"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void decide(false, instead.trim() ? { note: instead.trim() } : {});
+          }}
+        >
+          <input className="input grow" autoFocus maxLength={FOLDER_LIMITS.denyNoteChars} placeholder="What should it do instead? (optional)" aria-label="What the AI should do instead" value={instead} onChange={(e) => setInstead(e.target.value)} />
+          <Button size="sm" type="submit" variant="primary" disabled={busy}>
+            {instead.trim() ? "Send" : "Just say no"}
+          </Button>
+          <Button size="sm" type="button" disabled={busy} onClick={() => setInstead(null)}>
+            Back
+          </Button>
+        </form>
+      )}
+    </section>
+  );
+}
+
+const SHOWN_COMMANDS = 2;
+
+/** "4 files changed +82 −17 · Ran npm test". */
+function WorkText({ work }: { work: AnswerWork }) {
+  const parts = [
+    work.files > 0 && (
+      <span key="f">
+        <b>
+          {work.files} {work.files === 1 ? "file" : "files"} changed
+        </b>{" "}
+        <span className="diff-stats">
+          <span className="add">+{work.added}</span> <span className="del">−{work.removed}</span>
+        </span>
+      </span>
+    ),
+    work.ran.length > 0 && (
+      <span key="r" title={work.ran.join("\n")}>
+        <b>Ran</b> <code>{work.ran.slice(0, SHOWN_COMMANDS).join(", ")}</code>
+        {work.ran.length > SHOWN_COMMANDS && ` and ${work.ran.length - SHOWN_COMMANDS} more`}
+      </span>
+    ),
+    work.committed && <b key="c">Committed</b>,
+  ].filter(Boolean);
+  return <span className="work-text">{parts}</span>;
+}
+
+/** What the AI has done so far while it is still writing. */
+export function WorkSoFar({ proposals }: { proposals: Proposal[] }) {
+  const work = workSoFar(proposals);
+  return work ? (
+    <div className="answer-work small">
+      <WorkText work={work} />
+    </div>
+  ) : null;
+}
+
+/** The line under an answer that changed files or ran something. The person whose files they are can look at the changes and put them back. */
+export function AnswerWorkLine({ messageId, meta, projectId }: { messageId: string; meta: Pick<MessageMeta, "changed" | "edits">; projectId: string | null }) {
+  const work = workOf(meta);
+  const toast = useToast();
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const { files } = useAnswerChanges(projectId, messageId, (work?.files ?? 0) > 0);
+  if (!work) return null;
+  const can = files.some((f) => f.state === "changed");
+  const undone = files.length > 0 && files.every((f) => f.state === "undone");
+
+  async function undo() {
+    if (!projectId) return;
+    setBusy(true);
+    try {
+      const r = await folderBridge()?.undoAnswer?.(projectId, messageId);
+      if (r?.kept.length) toast.push(`Changed since, so left as is: ${r.kept.join(", ")}`, "error");
+      else if (r?.undone.length) toast.push(r.undone.length === 1 ? "1 file put back" : `${r.undone.length} files put back`);
+    } catch {
+      toast.push("Could not undo this.", "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="answer-work small">
+      <WorkText work={work} />
+      {undone && <span className="muted">Undone</span>}
+      <span className="grow" />
+      {files.length > 0 && (
+        <Button size="sm" onClick={() => setOpen(true)}>
+          See changes
+        </Button>
+      )}
+      {can && (
+        <Button size="sm" busy={busy} disabled={busy} title="Puts the files back as they were before this answer. Commands and commits stay." onClick={() => void undo()}>
+          Undo
+        </Button>
+      )}
+      {open && (
+        <Dialog title="What this answer changed" width={760} onClose={() => setOpen(false)}>
+          <div className="answer-files">
+            {files.map((f, i) => (
+              <details key={f.path} className="proposal" open={i === 0 || files.length <= 3}>
+                <summary>
+                  {f.created ? <FilePlus size={ICON_SM} strokeWidth={STROKE} aria-hidden /> : <FilePen size={ICON_SM} strokeWidth={STROKE} aria-hidden />}
+                  <span className="grow truncate">
+                    <b>{f.path}</b> {f.created ? "(new file)" : ""}
+                  </span>
+                  <span className="diff-stats small">
+                    <span className="add">+{f.added}</span> <span className="del">−{f.removed}</span>
+                  </span>
+                  {f.state !== "changed" && <span className="chip">{f.state === "undone" ? "Undone" : "Changed since"}</span>}
+                </summary>
+                <DiffView diff={f.diff} />
+              </details>
+            ))}
+          </div>
+        </Dialog>
+      )}
+    </div>
   );
 }
 
@@ -315,15 +494,13 @@ export function ApprovalDock({ projectName }: { projectName: (id: string) => str
   const keyOf = (p: PendingChange) => `${p.projectId}:${p.id}`;
   return (
     <aside className="approval-dock" role="region" aria-label="AI changes waiting for you" aria-live="polite">
-      {pending.map((item) => (
-        <PendingCard
-          key={keyOf(item)}
-          item={item}
-          projectName={projectName(item.projectId)}
-          view={views[keyOf(item)] ?? "small"}
-          setView={(v) => setViews((cur) => ({ ...cur, [keyOf(item)]: v }))}
-        />
-      ))}
+      {pending.map((item) =>
+        item.oneClick ? (
+          <AskCard key={keyOf(item)} item={item} projectName={projectName(item.projectId)} />
+        ) : (
+          <PendingCard key={keyOf(item)} item={item} projectName={projectName(item.projectId)} view={views[keyOf(item)] ?? "small"} setView={(v) => setViews((cur) => ({ ...cur, [keyOf(item)]: v }))} />
+        ),
+      )}
       {ran.rows.map((r) => (
         <AutoRanRow key={r.id} ran={r} projectName={projectName(r.projectId)} dismiss={() => ran.dismiss(r.id)} />
       ))}

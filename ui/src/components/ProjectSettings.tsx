@@ -1,9 +1,9 @@
-import { AI_SIDE_CHAT_LABELS, AI_SIDE_CHAT_MODES, canManagePeople, type AiSideChatMode, type AllowedCommand, type FolderAuto, type ProjectSummary } from "@mc/shared";
+import { AI_SIDE_CHAT_LABELS, AI_SIDE_CHAT_MODES, canManagePeople, type AiSideChatMode, type AllowedCommand, type ProjectSummary } from "@mc/shared";
 import { ArrowLeft, PanelLeftOpen } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { api } from "../api.ts";
 import { fetchAiSideChatMode, notifyChanged, useLive } from "../data.tsx";
-import { folderBridge, useAllowedCommands, useLocalFolder } from "../lib/folder.ts";
+import { useAllowedCommands, useLocalFolder } from "../lib/folder.ts";
 import { closeProjectSettings } from "../lib/router.ts";
 import { PANEL_SHORTCUT } from "../lib/shortcuts.ts";
 import { notifySupabaseChanged, useSupabaseState } from "../lib/supabaseState.ts";
@@ -12,6 +12,7 @@ import { ConfirmDialog } from "./Dialogs.tsx";
 import { LinkSupabaseDialog, linkText, supabaseDashboardUrl } from "./SupabaseUi.tsx";
 import { LinkVercelDialog, linkText as vercelLinkText, vercelDashboardUrl } from "./VercelUi.tsx";
 import { Button, Dialog, ErrorLine, ICON, ICON_SM, IconButton, STROKE } from "./kit.tsx";
+import { FolderModeSetting } from "./FolderMode.tsx";
 import { RightPanelToggle } from "./FolderUi.tsx";
 import { SkillsManager } from "./SkillsUi.tsx";
 
@@ -40,184 +41,9 @@ function SettingRow({ title, text, note, control }: { title: string; text: strin
   );
 }
 
-type CapSwitch = {
-  key: "edit" | "git" | "exec";
-  /** Turned on in a window the desktop app shows itself (the page cannot click it), so no confirmation here. */
-  native?: boolean;
-  title: string;
-  text: string;
-  /** The question asked before turning it on. */
-  confirmTitle: string;
-  confirmText: (project: string) => string;
-};
-
-const SWITCHES: Record<CapSwitch["key"], CapSwitch> = {
-  edit: {
-    key: "edit",
-    title: "Let the AI propose file changes",
-    text: "Off by default. When on, the AI in this project's chats can propose edits to the files you share. You see every change as a diff and, unless you choose otherwise below, nothing is written until you approve it in the desktop app.",
-    confirmTitle: "Let the AI propose changes?",
-    confirmText: (project) =>
-      `In ${project}'s chats, the AI will be able to propose edits to the files you share, asked for by anyone in the project. Each proposal appears in this app as a diff. Nothing is written until you click Approve, and secrets like .env files and keys stay off limits. You can switch this off any time.`,
-  },
-  git: {
-    key: "git",
-    title: "Let the AI use git",
-    text: "Off by default. When on, the AI and the project's members can see the git status, diffs and history of the folders you share. The AI can propose to stage files, commit, restore files and create a branch; you approve each one in the desktop app. It cannot push or pull.",
-    confirmTitle: "Let the AI use git?",
-    confirmText: (project) =>
-      `In ${project}'s chats, the AI will be able to read the git status, diffs and history of the files you share (hidden files like .env are left out, secrets are masked), and members will see changes in the shared folder card. The AI can propose git add, commit, restore and a new branch. Each proposal shows the exact command and what it changes, and nothing runs until you click Approve. Git runs with hooks, filters and your git config switched off, and never pushes. You can switch this off any time.`,
-  },
-  exec: {
-    key: "exec",
-    native: true,
-    title: "Let the AI propose commands",
-    text: "Off by default. When on, the AI can propose shell commands (tests, builds). Each one appears in the desktop app with the exact text; you approve it and confirm it in a second window before it runs. Nothing else runs on its own, unless you choose to let safe commands through below, or tick “always allow” for a plain command in that window: then that exact command, in that folder, runs without asking for 30 days, until you revoke it below. There is no sandbox: an approved command can read or change anything you can.",
-    confirmTitle: "",
-    confirmText: () => "",
-  },
-};
-
-/** One switch for the files this person shares. It lives on their computer, so only their desktop app can change it. */
-function CapSetting({ project, which }: { project: ProjectSummary; which: CapSwitch }) {
-  const bridge = folderBridge();
-  const local = useLocalFolder(project.id);
-  const [confirm, setConfirm] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const supported = typeof bridge?.setCaps === "function";
-  const on = local?.caps?.[which.key] === true;
-
-  // Why the switch can't be used here, if it can't.
-  const note =
-    !bridge || !supported
-      ? "This is set in the desktop app, on the computer that shares the files."
-      : !local?.linked
-        ? "Share files from this computer first (Files card, right column)."
-        : null;
-
-  async function set(next: boolean) {
-    setError(null);
-    try {
-      await bridge?.setCaps?.(project.id, { [which.key]: next });
-      setConfirm(false);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not change this.");
-    }
-  }
-
-  return (
-    <>
-      <SettingRow
-        title={which.title}
-        text={which.text}
-        note={note}
-        control={
-          <input
-            type="checkbox"
-            className="setting-switch"
-            role="switch"
-            aria-label={which.title}
-            checked={on}
-            disabled={note !== null}
-            onChange={(e) => (e.target.checked && !which.native ? setConfirm(true) : void set(e.target.checked))}
-          />
-        }
-      />
-      {error && <ErrorLine>{error}</ErrorLine>}
-      {confirm && (
-        <Dialog title={which.confirmTitle} onClose={() => setConfirm(false)}>
-          <p className="lead">{which.confirmText(project.name)}</p>
-          <div className="dialog-actions">
-            <Button onClick={() => setConfirm(false)}>Cancel</Button>
-            <Button variant="primary" onClick={() => void set(true)}>
-              Allow
-            </Button>
-          </div>
-        </Dialog>
-      )}
-    </>
-  );
-}
-
-type AutoChoice = {
-  key: keyof FolderAuto;
-  title: string;
-  ask: string;
-  free: string;
-  /** What the "free" choice does and does not cover, shown under the choice. */
-  detail: ReactNode;
-};
-
-const CHOICES: Record<keyof FolderAuto, AutoChoice> = {
-  edit: {
-    key: "edit",
-    title: "When the AI changes a file",
-    ask: "Ask me first",
-    free: "Save it, ask only for risky ones",
-    detail: (
-      <>
-        Edits to existing files and new files in the shared folder are saved at once, and everyone sees the diff in chat. It still asks before replacing a whole file, changing a file that runs code (package.json, scripts, CI, Dockerfile, hooks, anything executable) or making a large change. Secrets, .env files and keys stay off limits. There is no undo here: use git.
-      </>
-    ),
-  },
-  exec: {
-    key: "exec",
-    title: "When the AI wants to run a command",
-    ask: "Ask me for each",
-    free: "Run safe ones, ask for the rest",
-    detail: (
-      <>
-        Runs without asking: <code>pwd</code>, <code>ls</code> inside the shared folder, and the project's own checks: <code>npm test</code>, <code>npm run lint</code>, <code>typecheck</code>, <code>check</code> or <code>build</code> (and the pnpm and yarn forms) when package.json has that script. Everything else asks, as before. There is no sandbox: a test or build runs the project's code. After the AI saves files without asking, the next check asks once, and your approval clears that.
-      </>
-    ),
-  },
-};
-
-/** The "ask or let safe things through" choice under a switch. Turning it on asks in a window the app shows; the page cannot click it. */
-function AutoSetting({ project, which }: { project: ProjectSummary; which: keyof FolderAuto }) {
-  const bridge = folderBridge();
-  const local = useLocalFolder(project.id);
-  const [error, setError] = useState<string | null>(null);
-  const [open, setOpen] = useState(false);
-  const c = CHOICES[which];
-  if (!bridge || typeof bridge.setAuto !== "function" || local?.caps?.[which] !== true) return null;
-  const free = local.auto?.[which] === true;
-
-  async function set(next: boolean) {
-    setError(null);
-    try {
-      await bridge?.setAuto?.(project.id, { [which]: next });
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not change this.");
-    }
-  }
-
-  return (
-    <div className="setting-row auto-setting">
-      <div className="grow">
-        <div className="strong">{c.title}</div>
-        <div className="segmented" role="radiogroup" aria-label={c.title}>
-          {[false, true].map((v) => (
-            <button key={String(v)} type="button" role="radio" aria-checked={free === v} className={`seg ${free === v ? "on" : ""}`} onClick={() => free !== v && void set(v)}>
-              {v ? c.free : c.ask}
-            </button>
-          ))}
-        </div>
-        <p className="small muted">
-          <button type="button" className="link-button" aria-expanded={open} onClick={() => setOpen(!open)}>
-            {open ? "Hide" : "What this covers"}
-          </button>
-        </p>
-        {open && <p className="small muted">{c.detail}</p>}
-        {error && <ErrorLine>{error}</ErrorLine>}
-      </div>
-    </div>
-  );
-}
-
 const day = (t: number) => new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 
-/** The commands this person chose to always allow in this project, each with Revoke. They are added only in the desktop app's own confirmation window. */
+/** The commands this person chose to always allow in this project, each with Revoke. They are added in the desktop app, when a command asks. */
 function AlwaysAllowed({ project }: { project: ProjectSummary }) {
   const { rules, revoke, revokeAll } = useAllowedCommands(project.id);
   const local = useLocalFolder(project.id);
@@ -228,7 +54,7 @@ function AlwaysAllowed({ project }: { project: ProjectSummary }) {
       <div className="grow">
         <div className="strong">Always-allowed commands</div>
         <p className="small muted">
-          These run without asking, only with exactly this text and only in the folder shown. {off ? "They are paused while commands are switched off. " : ""}You add one by ticking the box in the confirm window; each lasts 30 days.
+          These run without asking, only with exactly this text and only in the folder shown. {off ? "They are paused while the files are read only. " : ""}You add one with “Always allow” when a command asks; each lasts 30 days.
         </p>
         {rules.length === 0 ? (
           <p className="small muted">Nothing is always allowed.</p>
@@ -498,11 +324,7 @@ export function ProjectSettings({ project, leftCollapsed, onShowLeft }: { projec
       <div className="settings-body">
         <div className="settings-col">
           <SettingsSection title="AI and the files you share">
-            <CapSetting project={project} which={SWITCHES.edit} />
-            <AutoSetting project={project} which="edit" />
-            <CapSetting project={project} which={SWITCHES.git} />
-            <CapSetting project={project} which={SWITCHES.exec} />
-            <AutoSetting project={project} which="exec" />
+            <FolderModeSetting project={project} />
             <AlwaysAllowed project={project} />
           </SettingsSection>
           <SettingsSection title="AI side chats">

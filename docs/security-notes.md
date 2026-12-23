@@ -117,6 +117,15 @@ A register of the places where the app shows or runs content it does not trust, 
 
 ---
 
+## 9. The AI works freely in a shared folder (desktop app, the person who shares it)
+
+- **What it is:** with "Work freely" on, edits, local git and an allow-list of commands happen on the owner's computer with no click. See `docs/architecture.md`, "What the AI may do in a shared folder".
+- **Accepted risk (Miguel, 2026-12-23):** a project member, or text the AI reads (a file, a card, a web page), can lead the AI to write code and run it through a test or a build. It then runs with the owner's rights; there is no sandbox. Said in the window that turns it on. Off by default, one project at a time.
+- **The walls that stay:** the choice is confirmed in a native window; `.env` files, keys and hidden files are refused before any decision; deleting, installing, network programs, sudo, paths outside the folder, code inside a command and unknown programs ask (`desktop/src/command-policy.ts`, an allow-list: anything it can't read asks); files that run by themselves ask (`RUNS_BY_ITSELF`); the trimmed environment, time limit and secret masking of every command still apply; no push.
+- **One click instead of two** for what still asks there: a script injected into the page could press it. With "Ask every time" the native window stays.
+- **Known gap:** `git add -A` in a folder whose `.gitignore` lacks `.env` would put it in a local commit. The AI cannot push, but a person could.
+- **Never:** turn an older or weaker choice into Work freely; let the command check pass on something it could not parse; write an undo over a file that is not exactly what the AI left.
+
 ## Questions an audit should ask of every new surface like these
 
 1. Whose content is it, and who decides to look at it or run it? Is there a confirmation the page cannot click?

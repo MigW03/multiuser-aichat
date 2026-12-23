@@ -1,4 +1,4 @@
-import type { AllowedCommand, ChangePreview, FolderAuto, FolderCaps, ProjectShare, ProjectShareHost, ScriptsInfo } from "@mc/shared";
+import type { AllowedCommand, AnswerChange, ChangePreview, FolderCaps, FolderMode, ProjectShare, ProjectShareHost, ScriptsInfo } from "@mc/shared";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { config } from "../config.ts";
 import { useLive } from "../data.tsx";
@@ -12,19 +12,19 @@ import { supabase } from "../supabase.ts";
 export type SharedItem = { name: string; kind: "dir" | "file" };
 /** An item shared from this computer. `syncing`: the server has not answered for it yet. `pending`: waiting for the host or an admin. */
 export type LocalItem = SharedItem & { key: string; status: "syncing" | "pending" | "active" };
-export type LocalFolder = { linked: boolean; name: string | null; items: LocalItem[]; state: "off" | "connecting" | "connected" | "rejected" | "auth"; caps?: FolderCaps; /** What happens without a click (off unless the owner chose it). */ auto?: FolderAuto; /** Why the server refused this computer's items, when it did. */ error?: string | null };
+export type LocalFolder = { linked: boolean; name: string | null; items: LocalItem[]; state: "off" | "connecting" | "connected" | "rejected" | "auth"; caps?: FolderCaps; /** What the AI may do in it, as this person chose. Absent in older builds of the app. */ mode?: FolderMode; /** They chose it already. */ asked?: boolean; /** Why the server refused this computer's items, when it did. */ error?: string | null };
 
 /** What the desktop app tells the page about something dropped on the files panel: names only. */
 export type Dropped = { ok: true; items: SharedItem[]; skipped: string[] } | { ok: false; error: string };
 export type PickResult = { ok: true; name: string; items: LocalItem[]; skipped: string[] } | { ok: false; error: string | null };
 
 /** An AI change waiting for this computer's owner. The diff comes from the app itself, not from the chat server. */
-export type PendingChange = { projectId: string; id: string; change: ChangePreview; askedBy: string; readFiles: number; expiresAt: number; /** The app's confirmation window will offer "always allow" for it. */ canAlwaysAllow?: boolean; /** Why it asks although the owner let safe things through. */ reason?: string; /** Files the AI saved without asking that nobody reviewed, when a command was held back for them. */ unreviewed?: string[] };
+export type PendingChange = { projectId: string; id: string; change: ChangePreview; askedBy: string; readFiles: number; expiresAt: number; /** The app's confirmation window will offer "always allow" for it. */ canAlwaysAllow?: boolean; /** Why it asks although the AI works freely. */ reason?: string; /** One click decides: no second window. */ oneClick?: boolean };
 
-/** Something that happened without asking: a command an always-allow rule matched, an edit saved, or a safe command the owner let through. `kind` is absent in older apps (a rule). */
-export type AutoRan = { projectId: string; id: string; ruleId: string | null; kind?: "edit" | "read" | "check"; command: string; path?: string; added?: number; removed?: number; folder: string; script: boolean; ok: boolean; at: number };
+/** A command an always-allow rule matched, which ran without asking. */
+export type AutoRan = { projectId: string; id: string; ruleId: string | null; command: string; folder: string; script: boolean; ok: boolean; at: number };
 
-/** Commands this person always allowed. The page can list and revoke them; only the app's own confirmation window adds one. */
+/** Commands this person always allowed. */
 export type AllowBridge = {
   list: (projectId: string) => Promise<AllowedCommand[]>;
   revoke: (projectId: string, ruleId: string) => Promise<boolean>;
@@ -68,14 +68,16 @@ export type FolderBridge = {
   /** The server refused what this computer reported, for example too many items in the project. */
   onItemsError?: (callback: (projectId: string, code: string) => void) => () => void;
   onChange: (callback: (projectId: string) => void) => () => void;
-  /** This person's switch for AI changes to what they share (off by default). Absent in older builds of the app. */
-  setCaps?: (projectId: string, caps: Partial<FolderCaps>) => Promise<unknown>;
-  /** What may happen without a click (edits that cannot run code, a short list of safe commands). Turning one on asks in the app's own window. Absent in older builds of the app. */
-  setAuto?: (projectId: string, auto: Partial<FolderAuto>) => Promise<unknown>;
+  /** What the AI may do in what this person shares. More than reading is confirmed in the app's own window. Absent in older builds of the app. */
+  setMode?: (projectId: string, mode: FolderMode) => Promise<unknown>;
+  /** What one answer changed in the files shared from this computer (empty when the app was closed since), and putting it back. */
+  answerChanges?: (projectId: string, answer: string) => Promise<AnswerChange[]>;
+  undoAnswer?: (projectId: string, answer: string) => Promise<{ undone: string[]; kept: string[] }>;
+  onAnswerChanged?: (callback: (at: { projectId: string; answer: string }) => void) => () => void;
   /** AI changes waiting for this person's decision. */
   approvals?: () => Promise<PendingChange[]>;
   /** This person's click. The file is written by this call and by nothing else. */
-  decide?: (projectId: string, id: string, approve: boolean) => Promise<boolean>;
+  decide?: (projectId: string, id: string, approve: boolean, extra?: { always?: boolean; note?: string }) => Promise<boolean>;
   onApproval?: (callback: (view: PendingChange) => void) => () => void;
   onApprovalGone?: (callback: (gone: { projectId: string; id: string }) => void) => () => void;
   /** Runs a shared HTML file with its scripts in the preview's strict mode (no network). The app asks first. Absent in older builds of the app. */
@@ -237,7 +239,24 @@ export function useHostApprovals(): PendingChange[] {
   return pending;
 }
 
-/** Things that just happened without asking (newest first, at most a few), until each is dismissed. Empty in a browser. */
+/** What an answer changed on this computer. Empty in a browser, for other people's files, and after the app was closed. */
+export function useAnswerChanges(projectId: string | null, answer: string, enabled: boolean): { files: AnswerChange[]; reload: () => void } {
+  const [files, setFiles] = useState<AnswerChange[]>([]);
+  const bridge = folderBridge();
+  const load = useCallback(() => {
+    if (!enabled || !projectId || typeof bridge?.answerChanges !== "function") return setFiles([]);
+    bridge.answerChanges(projectId, answer).then(setFiles, () => setFiles([]));
+  }, [bridge, projectId, answer, enabled]);
+  useEffect(() => {
+    load();
+    if (!enabled || !projectId) return;
+    // An undo of a later answer can free this one, so any change in the project counts.
+    return bridge?.onAnswerChanged?.((at) => at.projectId === projectId && load());
+  }, [bridge, projectId, enabled, load]);
+  return { files, reload: load };
+}
+
+/** Commands an always-allow rule ran without asking (newest first, at most a few), until each is dismissed. Empty in a browser. */
 export function useAutoRan(): { rows: AutoRan[]; dismiss: (id: string) => void } {
   const [rows, setRows] = useState<AutoRan[]>([]);
   const allow = folderBridge()?.allow;

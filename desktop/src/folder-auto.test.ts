@@ -4,9 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { before, describe, test } from "node:test";
 import { Approvals, type AnyStaged, type PendingView } from "./folder-approvals.ts";
-import { AUTO_MAX_LINES, AUTO_MAX_UNREVIEWED, editDecision, execDecision, Unreviewed, type AutoDecision } from "./folder-auto.ts";
+import { editDecision, execDecision, gitDecision, type AutoDecision } from "./folder-auto.ts";
 import { stageChange } from "./folder-changes.ts";
 import { stageExec } from "./folder-exec.ts";
+import type { GitStaged } from "./folder-git.ts";
 import { nameItems, type Item } from "./folder-items.ts";
 
 const posix = process.platform !== "win32";
@@ -36,113 +37,66 @@ before(() => {
   items = nameItems([{ abs: root, kind: "dir", key: "k1" }]);
 });
 
-describe("edits without a click", () => {
-  test("an edit to an existing file and a new file are let through", async () => {
-    assert.deepEqual(editDecision(await edit("src/a.ts", "a = 1", "a = 3"), 0), { auto: true, kind: "edit" });
-    assert.deepEqual(editDecision(await write("src/new.ts", "export {};\n", false), 0), { auto: true, kind: "edit" });
+describe("files and git, working freely", () => {
+  test("an edit, a new file and a whole file replaced happen at once", async () => {
+    for (const s of [await edit("src/a.ts", "a = 1", "a = 3"), await write("src/new.ts", "export {};\n", false), await write("src/a.ts", "export {};\n"), await edit("run.sh", "hi", "bye"), await edit("Dockerfile", "node", "bun")]) assert.deepEqual(editDecision(s), { auto: true, kind: "edit" }, s.change.path);
   });
 
-  test("a whole file replaced asks", async () => {
-    const d = editDecision(await write("src/a.ts", "export {};\n"), 0);
-    assert.equal(d.auto, false);
-    assert.match((d as { reason: string }).reason, /whole file/);
+  test("a file that runs by itself asks, whether it exists or is new, in any folder", async () => {
+    for (const [p, had] of [["package.json", true], ["packages/x/package.json", false], [".github/workflows/ci.yml", false], [".husky/pre-commit", false], [".husky/anything", false], ["githooks/x", false], ["lefthook.yml", false], [".vscode/tasks.json", false], ["Jenkinsfile", false], ["scripts/post-merge", false], [".claude/settings.json", false], ["binding.gyp", false]] as const) {
+      const s = await write(p, "x\n", had).catch(() => null);
+      if (!s) continue; // hidden names are refused before this
+      const d = editDecision(s);
+      assert.equal(d.auto, false, p);
+      assert.match((d as { reason: string }).reason, /run by itself/);
+    }
+    assert.equal(editDecision(await write("src/commit-messages.ts", "x\n", false)).auto, true);
+    assert.equal(editDecision(await write("src/hooks/useThing.ts", "x\n", false)).auto, true);
   });
 
-  test("a file that runs code asks, whether it exists or is new", async () => {
-    for (const s of [await edit("package.json", '"test"', '"tests"'), await edit("Dockerfile", "node", "bun"), await write(".github/workflows/ci.yml", "on: push\n", false), await write("scripts/go.sh", "echo\n", false), await write(".husky/pre-commit", "x\n", false)].filter(Boolean)) {
-      assert.equal(editDecision(s, 0).auto, false, s.change.path);
+  test("a secret is refused before anything is decided", async () => {
+    await assert.rejects(write(".env", "A=1\n", false));
+    await assert.rejects(write("src/k.ts", `const k = "sk-ant-api03-${"a1B2".repeat(20)}";\n`, false));
+  });
+
+  test("git: only throwing work away asks", () => {
+    const g = (destructive: boolean) => ({ id: "g", git: true, change: { kind: "git", path: "git x", destructive }, apply: async () => ({}) }) as unknown as GitStaged;
+    assert.deepEqual(gitDecision(g(false)), { auto: true, kind: "git" });
+    assert.equal(gitDecision(g(true)).auto, false);
+  });
+});
+
+describe("commands, working freely", { skip: !posix }, () => {
+  test("reading and the project's checks run, the rest asks with a reason (more in command-policy.test.ts)", async () => {
+    assert.deepEqual(await execDecision(await run("ls src")), { auto: true, kind: "read" });
+    assert.deepEqual(await execDecision(await run("npm test")), { auto: true, kind: "check" });
+    for (const c of ["rm -rf src", "npm install", "npm run evil", "curl https://x.io", "ls ..", "node -e 1", "git push", "git reset --hard", "sudo ls"]) {
+      const d = await execDecision(await run(c));
+      assert.equal(d.auto, false, c);
+      assert.match((d as { reason: string }).reason, /^Asking because /, c);
     }
   });
 
-  test("an executable file asks", async () => {
-    assert.equal(editDecision(await edit("run.sh", "hi", "bye"), 0).auto, false);
-  });
-
-  test("a large change asks", async () => {
-    const big = Array.from({ length: AUTO_MAX_LINES + 1 }, (_, i) => `line ${i}`).join("\n") + "\n";
-    assert.equal(editDecision(await write("src/big.ts", big, false), 0).auto, false);
-  });
-
-  test("many unreviewed files ask", async () => {
-    const s = await edit("src/a.ts", "a = 1", "a = 4");
-    assert.equal(editDecision(s, AUTO_MAX_UNREVIEWED - 1).auto, true);
-    assert.equal(editDecision(s, AUTO_MAX_UNREVIEWED).auto, false);
-  });
-});
-
-describe("commands without a click", { skip: !posix }, () => {
-  const ask = (d: AutoDecision) => (d.auto ? assert.fail("should ask") : d);
-
-  test("pwd and ls inside the folder run", async () => {
-    for (const c of ["pwd", "ls", "ls -la", "ls src", "ls -la src", "ls -R src"]) assert.deepEqual(await execDecision(await run(c), []), { auto: true, kind: "read" }, c);
-  });
-
-  test("ls that leaves the folder, or names something hidden, asks", async () => {
-    for (const c of ["ls ..", "ls ../x", "ls src/..", "ls /etc", "ls link", "ls node_modules", "ls missing", "ls -la --color", "ls -d", "ls src dist", "lsof"]) ask(await execDecision(await run(c), []));
-  });
-
-  test("a project check runs when package.json has the script", async () => {
-    for (const c of ["npm test", "npm run test", "npm run build", "npm run lint", "npm run test:unit", "npm run build"]) assert.deepEqual(await execDecision(await run(c), []), { auto: true, kind: "check" }, c);
-  });
-
-  test("a script that is not a check, is missing, or is not plain asks", async () => {
-    for (const c of ["npm run dev", "npm run evil", "npm run typecheck", "npm run nope", "npm install", "npm update", "npx jest", "bun test", "npm test -- --watch"]) ask(await execDecision(await run(c), []));
-  });
-
-  test("everything else asks, with a reason when it is a known risk", async () => {
-    assert.match(ask(await execDecision(await run("rm -rf build"), [])).reason!, /deletes or overwrites/);
-    assert.match(ask(await execDecision(await run("curl https://x.io"), [])).reason!, /network/);
-    assert.match(ask(await execDecision(await run("git status"), [])).reason!, /not on the safe list/);
-    assert.equal(ask(await execDecision(await run("npm test && npm run lint"), [])).auto, false);
-    assert.equal(ask(await execDecision(await run("ls | cat"), [])).auto, false);
-  });
-
-  test("while the AI has unreviewed saved files, a check asks and says which; reading still runs", async () => {
-    const held = ["src/a.ts", "src/a.test.ts"];
-    const d = ask(await execDecision(await run("npm test"), held));
-    assert.match(d.reason!, /src\/a\.ts, src\/a\.test\.ts/);
-    assert.deepEqual(d.unreviewed, held);
-    assert.deepEqual(await execDecision(await run("ls src"), held), { auto: true, kind: "read" });
-  });
-
-  test("a script the host started from the Scripts tab is not decided here", async () => {
+  test("a script the owner starts from the Scripts tab is not decided here", async () => {
     const s = await run("npm test");
     s.change.script = { name: "test", body: "node --test" };
-    assert.deepEqual(await execDecision(s, []), { auto: false });
-  });
-});
-
-describe("what counts as unreviewed", () => {
-  test("saved files add up, approving clears them, the app start counts as one unknown", () => {
-    const u = new Unreviewed();
-    assert.equal(u.count(P), 0);
-    u.add(P, "a.ts");
-    u.add(P, "a.ts");
-    u.add(P, "b.ts");
-    assert.deepEqual(u.list(P), ["a.ts", "b.ts"]);
-    u.seedEarlier(P);
-    assert.equal(u.count(P), 3);
-    assert.match(u.list(P)[0]!, /before the app started/);
-    u.clear(P);
-    assert.equal(u.count(P), 0);
-    assert.deepEqual(u.list(P), []);
+    assert.deepEqual(await execDecision(s), { auto: false });
   });
 });
 
 describe("approvals with things let through", { skip: !posix }, () => {
-  const make = (opts: { auto?: (s: AnyStaged) => Promise<AutoDecision>; held?: () => string[]; allowRule?: boolean }) => {
-    const log = { added: [] as PendingView[], ran: [] as string[], previews: [] as boolean[], reviewed: 0, confirms: 0 };
+  const make = (opts: { auto?: (s: AnyStaged) => Promise<AutoDecision>; oneClick?: boolean; allowRule?: boolean | "offer" }) => {
+    const log = { added: [] as PendingView[], ran: [] as string[], previews: [] as boolean[], remembered: 0, confirms: 0 };
     const a = new Approvals({
       onAdd: (v) => log.added.push(v),
       onGone: () => undefined,
       stillAllowed: () => true,
       confirm: async () => (log.confirms++, true),
-      ...(opts.allowRule ? { allow: { check: async () => "auto" as const, remember: async () => undefined, ran: () => log.ran.push("rule") } } : {}),
+      ...(opts.allowRule ? { allow: { check: async () => (opts.allowRule === "offer" ? ("offer" as const) : ("auto" as const)), remember: async () => void log.remembered++, ran: () => log.ran.push("rule") } } : {}),
       auto: {
         check: async (_p, s) => (opts.auto ? opts.auto(s) : { auto: false }),
-        held: () => opts.held?.() ?? [],
+        oneClick: () => opts.oneClick === true,
         ran: (_v, res, kind) => log.ran.push(`${kind}:${res.ok}`),
-        reviewed: () => void log.reviewed++,
       },
     });
     return { a, log };
@@ -170,53 +124,58 @@ describe("approvals with things let through", { skip: !posix }, () => {
     assert.deepEqual(log.ran, ["read:true"]);
   });
 
-  test("when it asks, the card carries the reason and the files, and approving a command clears them", async () => {
-    const { a, log } = make({ auto: async () => ({ auto: false, reason: "Asking because of x.", unreviewed: ["a.ts"] }) });
+  test("when it asks, the card carries the reason, and the second window still asks", async () => {
+    const { a, log } = make({ auto: async () => ({ auto: false, reason: "Asking because of x." }) });
     const s = await run("echo hi");
     const p = a.propose(P, s, ctx(log));
     await settle();
     assert.equal(log.added[0]!.reason, "Asking because of x.");
-    assert.deepEqual(log.added[0]!.unreviewed, ["a.ts"]);
+    assert.equal(log.added[0]!.oneClick, undefined);
     assert.deepEqual(log.previews, [false]);
-    await a.decide(P, s.id, true);
+    await a.decide(P, s.id, true, { always: true });
     assert.equal((await p).ok, true);
-    assert.equal(log.reviewed, 1);
+    assert.equal(log.confirms, 1);
+    assert.equal(log.remembered, 0, "the page cannot make a rule here");
   });
 
-  test("declining a command does not clear them", async () => {
-    const { a, log } = make({});
+  test("working freely, one click runs it with no second window; always allow only when it was offered", async () => {
+    for (const offered of [true, false]) {
+      const { a, log } = make({ oneClick: true, ...(offered ? { allowRule: "offer" as const } : {}) });
+      const s = await run("echo hi");
+      const p = a.propose(P, s, ctx(log));
+      await settle();
+      assert.equal(log.added[0]!.oneClick, true);
+      await a.decide(P, s.id, true, { always: true });
+      assert.equal((await p).ok, true);
+      assert.equal(log.confirms, 0);
+      assert.equal(log.remembered, offered ? 1 : 0);
+    }
+  });
+
+  test("the choice taken back while a command waits brings the second window back", async () => {
+    const opts = { oneClick: true };
+    const { a, log } = make(opts);
     const s = await run("echo hi");
     const p = a.propose(P, s, ctx(log));
     await settle();
-    await a.decide(P, s.id, false);
-    await p;
-    assert.equal(log.reviewed, 0);
-  });
-
-  test("approving an edit does not clear them", async () => {
-    const { a, log } = make({});
-    const s = await edit("src/a.ts", "b = 2", "b = 7");
-    const p = a.propose(P, s, ctx(log));
-    await settle();
+    opts.oneClick = false;
     await a.decide(P, s.id, true);
     await p;
-    assert.equal(log.reviewed, 0);
+    assert.equal(log.confirms, 1);
   });
 
-  test("an always-allowed command asks while the AI has unreviewed saved files", async () => {
-    const { a, log } = make({ allowRule: true, held: () => ["a.ts"] });
+  test("a no can say what to do instead", async () => {
+    const { a, log } = make({ oneClick: true });
     const s = await run("echo hi");
     const p = a.propose(P, s, ctx(log));
     await settle();
-    assert.equal(log.added.length, 1, "it waits for the host");
-    assert.match(log.added[0]!.reason!, /a\.ts/);
-    assert.equal(log.added[0]!.canAlwaysAllow, true);
-    await a.decide(P, s.id, true);
-    assert.equal((await p).ok, true);
-    assert.deepEqual(log.ran, []);
+    await a.decide(P, s.id, false, { note: "use pnpm" });
+    const res = await p;
+    assert.equal(!res.ok && res.code, "denied");
+    assert.equal(!res.ok && res.note, "use pnpm");
   });
 
-  test("an always-allowed command runs as before when nothing is unreviewed", async () => {
+  test("an always-allowed command runs at once", async () => {
     const { a, log } = make({ allowRule: true });
     const res = await a.propose(P, await run("echo hi"), ctx(log));
     assert.equal(res.ok, true);
@@ -225,7 +184,7 @@ describe("approvals with things let through", { skip: !posix }, () => {
   });
 
   test("a command let through still obeys the switch and the one-at-a-time rule", async () => {
-    const off = new Approvals({ onAdd: () => undefined, onGone: () => undefined, stillAllowed: () => false, confirm: async () => true, auto: { check: async () => ({ auto: true, kind: "read" }), held: () => [], ran: () => undefined, reviewed: () => undefined } });
+    const off = new Approvals({ onAdd: () => undefined, onGone: () => undefined, stillAllowed: () => false, confirm: async () => true, auto: { check: async () => ({ auto: true, kind: "read" }), oneClick: () => false, ran: () => undefined } });
     const res = await off.propose(P, await run("pwd"), { askedBy: "Ana", readFiles: 0 });
     assert.equal(!res.ok && res.code, "disabled");
     const { a } = make({ auto: async () => ({ auto: true, kind: "read" }) });

@@ -31,7 +31,7 @@ import { createAttachments, createLinkBook } from "./attachments.ts";
 import { CONTEXT_TOOL_NAMES, contextInstructions, contextTools, fitSaves, loadPromptContext, marksOutside, type ContextToolUse, type PromptContext } from "./context-tools.ts";
 import { createProjectContext } from "./project-context.ts";
 import { designInstructions, designsOffInstructions, designTools } from "./design-tools.ts";
-import { FOLDER_MAX_STEPS_EDIT, fitFiles, folderInstructions, folderTools, type FolderUse } from "./folder-tools.ts";
+import { FOLDER_MAX_STEPS_CODE, FOLDER_MAX_STEPS_EDIT, fitFiles, folderInstructions, folderTools, type FolderUse } from "./folder-tools.ts";
 import { loadProjectRules, projectRulesInstructions } from "./project-rules.ts";
 import { genUiInstructions } from "./genui.ts";
 import { loadImages } from "./images.ts";
@@ -488,13 +488,14 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
       const access = projectId ? await folderAccess(authorId, projectId) : null;
       if (projectId && access?.ok) {
         folderName = access.name;
-        // AI changes and git are on only when the host switched them on in their app. Every change still needs the host's approval there.
+        // AI changes and git are on only when the host chose so in their app, which also decides what asks them first.
         const caps = await hub.caps(projectId);
         const editState: AiEditState = caps.edit ? "edit" : await hub.editState(projectId);
         const canChange = caps.edit || caps.git || caps.exec;
         const changes = canChange
           ? {
               askedBy: asker,
+              answer: assistant.id,
               signal: controller.signal,
               preview: (change: ChangePreview) => void channel.httpSend("approval", { messageId: assistant.id, change, askedBy: asker, readFiles: use.files.size } satisfies ApprovalEvent),
               done: (id: string, outcome: ApprovalDoneEvent["outcome"]) => void channel.httpSend("approval_done", { messageId: assistant.id, id, outcome } satisfies ApprovalDoneEvent),
@@ -571,7 +572,7 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
         messages,
         ...thinking,
         ...(Object.keys(providerOptions).length ? { providerOptions } : {}),
-        ...(withTools && (folder || connected || noting || knowing || designing || panelling || skilling || attaching || sideChatting || reporting) ? { tools: { ...connected?.tools, ...folder?.tools, ...designing, ...attachTools, ...noting, ...knowing, ...sideChatting, ...reporting, ...panelling, ...skilling }, stopWhen: [stepCountIs(FOLDER_MAX_STEPS_EDIT), () => cardUse.asked] } : {}),
+        ...(withTools && (folder || connected || noting || knowing || designing || panelling || skilling || attaching || sideChatting || reporting) ? { tools: { ...connected?.tools, ...folder?.tools, ...designing, ...attachTools, ...noting, ...knowing, ...sideChatting, ...reporting, ...panelling, ...skilling }, stopWhen: [stepCountIs(folder?.caps.exec ? FOLDER_MAX_STEPS_CODE : FOLDER_MAX_STEPS_EDIT), () => cardUse.asked] } : {}),
         abortSignal: controller.signal,
         timeout: { totalMs: (runSeconds - 30) * 1000 },
       });

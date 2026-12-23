@@ -868,8 +868,19 @@ button.tool-chip:hover { background: var(--t20); }
 .proposal summary::-webkit-details-marker { display: none; }
 .proposal .diff { margin-top: 8px; }
 .proposal.waiting { border-color: var(--warning); }
+.answer-work { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+.work-text { display: flex; flex-wrap: wrap; gap: 4px 12px; min-width: 0; overflow-wrap: anywhere; }
+.answer-files { display: flex; flex-direction: column; gap: 8px; max-height: 65vh; overflow: auto; }
+.mode-picker { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.mode-picker [role="radiogroup"] { display: flex; flex-direction: column; gap: 8px; }
+.mode-option { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; cursor: pointer; }
+.mode-option > span { display: flex; flex-direction: column; gap: 2px; }
+.mode-option input { margin-top: 3px; accent-color: var(--p); }
+.mode-option.on { border-color: var(--p); background: var(--t12); }
+.mode-option.off { cursor: default; opacity: 0.65; }
 .approval-dock { position: fixed; right: 16px; bottom: 16px; z-index: 60; display: flex; flex-direction: column; gap: 10px; width: min(520px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; }
 .dock-card { display: flex; flex-direction: column; gap: 8px; padding: 12px; background: var(--card); border: 1px solid var(--border); border-radius: var(--r-panel); box-shadow: var(--shadow-menu); }
+.dock-card.ask { border-color: var(--warning); background: color-mix(in srgb, var(--warning) 10%, var(--card)); }
 .dock-card header { display: flex; align-items: center; gap: 8px; font: var(--text-row); }
 .dock-card header svg { flex: none; color: var(--p-text); }
 .dock-actions { justify-content: flex-end; }

@@ -38,6 +38,8 @@ export class RelayError extends Error {
     readonly kind: "offline" | "busy" | "timeout" | "host" | "bad_answer" | "cancelled",
     message: string,
     readonly code?: FolderErrorCode,
+    /** What the owner wrote with a "no". */
+    readonly note?: string,
   ) {
     super(message);
   }
@@ -48,8 +50,8 @@ export type RelayRequest =
   | { op: "read"; path: string; offset?: number; limit?: number }
   | { op: "glob"; pattern: string; path?: string; hidden?: boolean; limit?: number }
   | { op: "grep"; pattern: string; path?: string; include?: string; literal?: boolean; caseSensitive?: boolean; limit?: number }
-  | { op: "edit"; path: string; oldString: string; newString: string; replaceAll?: boolean; askedBy: string; readFiles: number }
-  | { op: "write"; path: string; content: string; hadRead: boolean; askedBy: string; readFiles: number }
+  | { op: "edit"; path: string; oldString: string; newString: string; replaceAll?: boolean; askedBy: string; readFiles: number; answer?: string }
+  | { op: "write"; path: string; content: string; hadRead: boolean; askedBy: string; readFiles: number; answer?: string }
   | { op: "git"; sub: "status" }
   | { op: "git"; sub: "diff"; target?: "worktree" | "staged" | "head"; path?: string }
   | { op: "git"; sub: "log"; path?: string; limit?: number }
@@ -150,7 +152,7 @@ const ERROR_CODES = [
 ] as const satisfies readonly FolderErrorCode[];
 const response = z.discriminatedUnion("ok", [
   z.object({ id: z.string().max(64), ok: z.literal(true), result: z.unknown() }),
-  z.object({ id: z.string().max(64), ok: z.literal(false), code: z.enum(ERROR_CODES), message: clean(300) }),
+  z.object({ id: z.string().max(64), ok: z.literal(false), code: z.enum(ERROR_CODES), message: clean(300), note: clean(L.denyNoteChars).optional() }),
 ]);
 
 type Pending = {
@@ -181,7 +183,7 @@ const MAX_PENDING = 16;
 const MAX_CONNECTIONS = 200;
 /** Changes the AI may propose in one project per window. Each one asks the host, so this is a flood limit, not a quota. */
 const PROPOSAL_WINDOW_MS = 10 * 60_000;
-const MAX_PROPOSALS_PER_WINDOW = 30;
+const MAX_PROPOSALS_PER_WINDOW = 150;
 /** Supabase access tokens last an hour and the app sends each refreshed one. A socket whose last token is older than this is closed. */
 const TOKEN_MAX_MS = 75 * 60_000;
 
@@ -305,7 +307,7 @@ export function createRelay(deps: RelayDeps, opts: { requestMs?: number; tokenMa
         if (!p) return;
         conn.pending.delete(parsed.data.id);
         clearTimeout(p.timer);
-        if (!parsed.data.ok) return void p.reject(new RelayError("host", parsed.data.message, parsed.data.code));
+        if (!parsed.data.ok) return void p.reject(new RelayError("host", parsed.data.message, parsed.data.code, parsed.data.note));
         const checked = results[p.op].safeParse(parsed.data.result);
         if (checked.success) p.resolve(checked.data);
         else p.reject(new RelayError("bad_answer", "The app sent an answer that could not be used."));

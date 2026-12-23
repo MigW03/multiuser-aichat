@@ -1,5 +1,5 @@
 import { FOLDER_LIMITS as L, type ChangePreview, type FolderResponse } from "@mc/shared";
-import type { AutoDecision } from "./folder-auto.ts";
+import type { AutoDecision, AutoKind } from "./folder-auto.ts";
 import { commitStaged, type Staged } from "./folder-changes.ts";
 import type { ExecStaged } from "./folder-exec.ts";
 import type { GitStaged } from "./folder-git.ts";
@@ -7,9 +7,9 @@ import { FolderError } from "./folder-fs.ts";
 
 // Proposals waiting for the host. A proposal lives only in this app's memory: the chat server can ask for one and can
 // cancel it, but only the host's click in this app (decide) ever writes anything. Two things are approved in advance: a
-// command the host ticked "always allow" for in the confirmation window (folder-allow.ts: an exact match runs at once), and,
-// when the host chose it for the project in a window this app shows, what folder-auto.ts lets through (edits that cannot
-// run code, a short list of read-only and project-check commands). Everything else waits here for the click.
+// command the host chose to always allow (folder-allow.ts: an exact match runs at once), and, when the host let the AI work
+// freely in the project (chosen in a window this app shows), what folder-auto.ts lets through: everything that can be
+// undone. Everything else waits here for the click.
 
 export type PendingView = {
   projectId: string;
@@ -20,10 +20,10 @@ export type PendingView = {
   expiresAt: number;
   /** The confirmation window will offer "always allow" for it. */
   canAlwaysAllow?: boolean;
-  /** Why it asks although the host let safe things through, in one plain sentence. Only a hint. */
+  /** Why it asks although the AI works freely, in one plain sentence. Only a hint. */
   reason?: string;
-  /** Files the AI saved without asking that nobody reviewed: shown with a command that was held back for them. */
-  unreviewed?: string[];
+  /** One click decides (the AI works freely here). Otherwise a command is confirmed once more in the app's own window. */
+  oneClick?: boolean;
 };
 
 export type Kind = "files" | "git" | "exec";
@@ -54,11 +54,9 @@ export type AutoHooks = {
   /** Whether this may happen without asking. Called only when no always-allow rule matched. */
   check: (projectId: string, staged: AnyStaged) => Promise<AutoDecision>;
   /** It was saved or run without asking. */
-  ran: (view: PendingView, res: FolderResponse, kind: "edit" | "read" | "check") => void;
-  /** The files the AI saved without asking that nobody reviewed since. A command that runs project code asks while there are any, even one always allowed. */
-  held: (projectId: string) => string[];
-  /** The host approved a command (and was shown the unreviewed files with it). */
-  reviewed: (projectId: string) => void;
+  ran: (view: PendingView, res: FolderResponse, kind: AutoKind) => void;
+  /** The AI works freely in this project, so what still asks is one click. */
+  oneClick: (projectId: string) => boolean;
 };
 
 export type ApprovalHooks = {
@@ -71,9 +69,11 @@ export type ApprovalHooks = {
   /**
    * A window the page cannot click, shown by the app itself, that asks once more before a command runs. Resolves true
    * only when the person confirmed ("always": and ticked the always-allow box, which is offered only when the view says
-   * `canAlwaysAllow`). Required: a command never runs on the page's click alone.
+   * `canAlwaysAllow`). Not asked where the host let the AI work freely: there the click on the card is the answer.
    */
   confirm: (view: PendingView) => Promise<boolean | "always">;
+  /** A file change was written (approved or let through). */
+  written?: (projectId: string, staged: Staged) => void;
   allow?: AllowHooks;
   auto?: AutoHooks;
 };
@@ -114,11 +114,8 @@ export class Approvals {
     const open = () => this.pending.has(k) || this.starting.has(k);
     if (open()) return { id: staged.id, ok: false, code: "bad_request", message: "That request is already open." };
     const isExec = "exec" in staged;
-    let verdict: AllowVerdict = isExec && this.hooks.allow ? await this.hooks.allow.check(projectId, staged).catch((): AllowVerdict => "no") : "no";
-    // A rule the host made runs project code too: while the AI has saved files nobody reviewed, it asks like anything else.
-    const held = verdict === "auto" && !staged.change.script ? (this.hooks.auto?.held(projectId) ?? []) : [];
-    if (held.length > 0) verdict = "offer";
-    const decision: AutoDecision = verdict !== "auto" && this.hooks.auto && kindOf(staged) !== "git" ? await this.hooks.auto.check(projectId, staged).catch((): AutoDecision => ({ auto: false })) : { auto: false };
+    const verdict: AllowVerdict = isExec && this.hooks.allow ? await this.hooks.allow.check(projectId, staged).catch((): AllowVerdict => "no") : "no";
+    const decision: AutoDecision = verdict !== "auto" && this.hooks.auto ? await this.hooks.auto.check(projectId, staged).catch((): AutoDecision => ({ auto: false })) : { auto: false };
     if (open()) return { id: staged.id, ok: false, code: "bad_request", message: "That request is already open." };
     const view: PendingView = {
       projectId,
@@ -128,12 +125,8 @@ export class Approvals {
       readFiles: ctx.readFiles,
       expiresAt: Date.now() + this.ms,
       ...(verdict === "offer" ? { canAlwaysAllow: true } : {}),
-      ...(held.length > 0
-        ? { reason: `Asking because the AI saved files without your review: ${held.slice(0, 3).join(", ")}${held.length > 3 ? ` and ${held.length - 3} more` : ""}. Commands run code in your project.`, unreviewed: held.slice(-20) }
-        : {
-            ...(!decision.auto && decision.reason ? { reason: decision.reason } : {}),
-            ...(!decision.auto && decision.unreviewed?.length ? { unreviewed: decision.unreviewed } : {}),
-          }),
+      ...(!decision.auto && decision.reason ? { reason: decision.reason } : {}),
+      ...(this.hooks.auto?.oneClick(projectId) ? { oneClick: true } : {}),
     };
     if (verdict === "auto" || decision.auto) {
       // A rule the host made matches this exact command, or the host let this kind of thing through: it happens without asking. Nothing waits in the dock.
@@ -168,8 +161,12 @@ export class Approvals {
     this.hooks.onGone(e.view.projectId, e.view.id);
   }
 
-  /** The host's decision. Approving runs it now (if it is still what the host looked at); a command asks once more in a native window first. */
-  async decide(projectId: string, id: string, approve: boolean): Promise<boolean> {
+  /**
+   * The host's decision. Approving runs it now (if it is still what the host looked at). A command asks once more in a native
+   * window first, unless the AI works freely here. `always`: remember this exact command (only counts with one click, and only
+   * when it was offered; otherwise the native window has the box). `note`: what the host wants instead, sent with a "no".
+   */
+  async decide(projectId: string, id: string, approve: boolean, extra: { always?: boolean; note?: string } = {}): Promise<boolean> {
     const k = key(projectId, id);
     const e = this.pending.get(k);
     if (!e) return false;
@@ -177,29 +174,28 @@ export class Approvals {
       // The page's click is not enough for a command: the app asks in its own window. Cancelling there leaves the card as it was.
       if (e.deciding) return true;
       e.deciding = true;
-      const confirmed = await this.hooks.confirm(e.view).catch(() => false);
+      const oneClick = e.view.oneClick === true && this.hooks.auto?.oneClick(projectId) === true; // still so now, not only when it was shown
+      const confirmed = oneClick ? (extra.always ? "always" : true) : await this.hooks.confirm(e.view).catch(() => false);
       if (confirmed === "always" && this.pending.get(k) === e && e.view.canAlwaysAllow) await this.hooks.allow?.remember(e.view, e.staged as ExecStaged).catch(() => undefined);
       e.deciding = false;
       if (this.pending.get(k) !== e) return false; // it ended while the window was open (expired, cancelled, switched off)
       if (!confirmed) return true;
-      // The host saw the command (and the files the AI saved unreviewed, if it was held for them) and said yes.
-      if (!e.view.change.script) this.hooks.auto?.reviewed(projectId);
     }
     // Taken out first, so a double click cannot run it twice.
     this.pending.delete(k);
     clearTimeout(e.timer);
-    const res = await this.finish(k, projectId, id, e.staged, approve);
+    const res = await this.finish(k, projectId, id, e.staged, approve, false, extra.note);
     e.settle(res);
     this.hooks.onGone(projectId, id);
     return true;
   }
 
   /** Declines, or runs, what the host (or a rule) decided on. The entry is already out of `pending`. */
-  private async finish(k: string, projectId: string, id: string, staged: AnyStaged, approve: boolean, auto = false): Promise<FolderResponse> {
+  private async finish(k: string, projectId: string, id: string, staged: AnyStaged, approve: boolean, auto = false, note?: string): Promise<FolderResponse> {
     const kind = kindOf(staged);
     let res: FolderResponse;
     if (!approve) {
-      res = { id, ok: false, code: "denied", message: kind === "exec" ? "The host declined to run this command. It was not run." : "The host declined this change." };
+      res = { id, ok: false, code: "denied", message: kind === "exec" ? "The host declined to run this command. It was not run." : "The host declined this change.", ...(note ? { note } : {}) };
     } else if (!this.hooks.stillAllowed(projectId, kind)) {
       res = { id, ok: false, code: "disabled", message: "The host turned off AI changes before this was approved." };
     } else {
@@ -216,6 +212,7 @@ export class Approvals {
           res = { id, ok: true, result: await staged.apply() };
         } else {
           await commitStaged(staged);
+          this.hooks.written?.(projectId, staged);
           const { path, created, added, removed } = staged.change;
           res = { id, ok: true, result: { path, created, added, removed, ...(auto ? { auto: true } : {}) } };
         }

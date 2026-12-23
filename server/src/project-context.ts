@@ -288,6 +288,17 @@ export function createProjectContext(deps: { db?: ContextDb; store?: () => Objec
       return after.split("\n").filter((l) => l.trim() && !had.has(l.trim()) && !/^\s*#/.test(l)).map(withoutMark);
     },
 
+    /** Lines a spec had in its last versions and has no more: someone took them out or replaced them. */
+    async removedLines(userId: string, projectId: string, fileId: string, versions = 12): Promise<string[]> {
+      const row = await find(userId, projectId, fileId);
+      const older = (await db.versions(row.id)).map((v) => v.version).filter((v) => v < row.version).sort((a, b) => b - a).slice(0, versions);
+      if (older.length === 0) return [];
+      const lines = (body: string | null) => (body ?? "").split("\n").filter((l) => l.trim() && !/^\s*#/.test(l)).map(withoutMark);
+      const [now, ...before] = await Promise.all([row.version, ...older].map((v) => db.body(row.id, v)));
+      const still = new Set(lines(now ?? null));
+      return [...new Set(before.flatMap(lines))].filter((l) => !still.has(l));
+    },
+
     /** Puts `next` where `old` stands in a spec, in a person's name. Refused when `old` is not there exactly once any more. */
     async replaceText(userId: string, projectId: string, fileId: string, old: string, next: string): Promise<void> {
       for (let tries = 0; ; tries++) {

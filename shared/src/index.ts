@@ -205,7 +205,8 @@ export type MessageMeta = {
   mcp?: string[];
   /** answers: skills the AI followed, as the name typed after "/", distinct, as many as fit. Shares the column's 1 KB. */
   skills?: string[];
-  /** answers: what the AI saved to the project's Context, one entry for each file. Shares the column's 1 KB. */
+  /** answers: what the AI saved to the project's Context, one entry for each file. Shares the column's 1 KB. On a compact card or a
+   *  report: what the second look saved (server/src/second-look.ts). */
   context?: ContextSave[];
   /** answers: the model was chosen by Smart model selection (the answer's `model` is the one that really answered). */
   smart?: boolean;

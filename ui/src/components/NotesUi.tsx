@@ -1,5 +1,5 @@
 import { answerPreview, hasGeneratedUi, NOTE_LIMITS, splitAnswer, type ProjectNote, type ProjectSummary } from "@mc/shared";
-import { FileText, MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
+import { BookPlus, FileText, MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiRequestError } from "../api.ts";
 import { notifyChanged, useApp, useLive } from "../data.tsx";
@@ -8,7 +8,7 @@ import { listTime } from "../lib/time.ts";
 import { supabase } from "../supabase.ts";
 import { AnswerBody } from "../genui/AnswerBody.tsx";
 import { ConfirmDialog } from "./Dialogs.tsx";
-import { AiAvatar, Avatar, Button, ErrorLine, ICON_SM, IconButton, Menu, Spinner, STROKE } from "./kit.tsx";
+import { AiAvatar, Avatar, Button, ErrorLine, ICON_SM, IconButton, Menu, Spinner, STROKE, useToast } from "./kit.tsx";
 
 // Notes sit under the files card in the right column, as the approved boards draw them ("Hi-fi · light", "Notes states"):
 // short notes shared with everyone in the project. Anyone in the project can add and edit; the note's author, the host and
@@ -44,7 +44,8 @@ export function noteTitleFrom(text: string): string {
 }
 
 export function NotesCard({ project }: { project: ProjectSummary }) {
-  const { me } = useApp();
+  const { me, context } = useApp();
+  const toast = useToast();
   const notes = useProjectNotes(project.id);
   const [filter, setFilter] = useState<Filter>("all");
   /** The note opened for reading. Reading is the default when a note is clicked; editing is a separate step. */
@@ -61,6 +62,18 @@ export function NotesCard({ project }: { project: ProjectSummary }) {
     if (editing && editing !== "new" && !all.some((n) => n.id === editing)) setEditing(null);
     if (open && !all.some((n) => n.id === open)) setOpen(null);
   }, [all, editing, open]);
+
+  // A note is not context until someone says so: this copies it in as an .md file, and the note stays.
+  const toContext = async (n: NoteRow) => {
+    try {
+      const r = await api.contextAddSpec(project.id, { name: n.title, body: n.body, unique: true });
+      notifyChanged();
+      toast.push(`Copied to Context as ${r.name}`);
+      context.open(r.id);
+    } catch (e) {
+      toast.push(messageOf(e), "error");
+    }
+  };
 
   const shown = useMemo(() => (all ?? []).filter((n) => (filter === "all" ? true : filter === "ai" ? n.by_ai : !n.by_ai)), [all, filter]);
 
@@ -117,6 +130,7 @@ export function NotesCard({ project }: { project: ProjectSummary }) {
                     setEditing(n.id);
                   }}
                   onDelete={() => setDeleting(n)}
+                  onContext={() => void toContext(n)}
                 />
               ),
             )}
@@ -141,7 +155,7 @@ export function NotesCard({ project }: { project: ProjectSummary }) {
   );
 }
 
-function NoteRowView({ note, canDelete, onOpen, onEdit, onDelete }: { note: NoteRow; canDelete: boolean; onOpen: () => void; onEdit: () => void; onDelete: () => void }) {
+function NoteRowView({ note, canDelete, onOpen, onEdit, onDelete, onContext }: { note: NoteRow; canDelete: boolean; onOpen: () => void; onEdit: () => void; onDelete: () => void; onContext: () => void }) {
   return (
     <div className={`note-row ${note.by_ai ? "ai" : ""}`}>
       <button type="button" className="note-open" onClick={onOpen} aria-label={`Open note: ${note.title}`}>
@@ -158,6 +172,7 @@ function NoteRowView({ note, canDelete, onOpen, onEdit, onDelete }: { note: Note
           align="end"
           items={[
             { label: "Edit", icon: <Pencil size={ICON_SM} strokeWidth={STROKE} />, onSelect: onEdit },
+            { label: "Add to Context", icon: <BookPlus size={ICON_SM} strokeWidth={STROKE} />, onSelect: onContext },
             ...(canDelete ? [{ label: "Delete", danger: true, icon: <Trash2 size={ICON_SM} strokeWidth={STROKE} />, onSelect: onDelete }] : []),
           ]}
           trigger={({ toggle, open }) => (

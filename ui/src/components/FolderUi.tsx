@@ -12,6 +12,7 @@ import { showScriptsTab } from "../lib/scriptsTab.ts";
 import { useSupabaseState } from "../lib/supabaseState.ts";
 import { vercelTabDot } from "../lib/vercelFormat.ts";
 import { useVercelState } from "../lib/vercelState.ts";
+import { ContextAddMenu, ContextBody, ContextDropOverlay, useContextAdd } from "./ContextUi.tsx";
 import { DesignsBody } from "./design/DesignsTab.tsx";
 import { DiffView } from "./Changes.tsx";
 import { NoticeBody, shareFolderNotice } from "./Notice.tsx";
@@ -109,10 +110,10 @@ function FolderCard({ project, onClose }: { project: ProjectSummary; onClose: ()
   const hasVercel = !!ver.state && showVercelTab(ver.state) && !standsIn("vercel");
   const [verVersion, setVerVersion] = useState(0);
   const verOverview = useVercelOverview(project.id, hasVercel && ver.state?.mine.state === "ready", verVersion);
-  // Designs belong to the project, so their tab is always there, shared folder or not.
-  const shown: FilesTab[] = ["files", "designs", ...(hasScripts ? (["scripts"] as const) : []), ...(hasSupabase ? (["supabase"] as const) : []), ...(hasVercel ? (["vercel"] as const) : []), ...panelList.map((p) => panelTab(p.id))];
+  // Context and designs belong to the project, so their tabs are always there, shared folder or not.
+  const shown: FilesTab[] = ["context", "files", "designs", ...(hasScripts ? (["scripts"] as const) : []), ...(hasSupabase ? (["supabase"] as const) : []), ...(hasVercel ? (["vercel"] as const) : []), ...panelList.map((p) => panelTab(p.id))];
   type Tab = FilesTab;
-  const [tabPref, setTabPref] = useState<string>(() => readPref<string>(PREF.filesTab(me.id), "files"));
+  const [tabPref, setTabPref] = useState<string>(() => readPref<string>(PREF.filesTab(me.id), "context"));
   const tab: Tab = pickedTab(tabPref, shown);
   const pickTab = (next: Tab) => {
     setTabPref(next);
@@ -131,6 +132,9 @@ function FolderCard({ project, onClose }: { project: ProjectSummary; onClose: ()
   }, [crashUnseen, scriptsApi, project.id]);
 
   // Dragging a folder or file from the file system onto the card starts sharing it (the desktop app only: a browser never gets paths).
+  // On the Context tab the same drop adds the files to the project's context instead, in the browser too.
+  const add = useContextAdd(project);
+  const toContext = tab === "context";
   const canDrop = canShare && typeof bridge?.onDrop === "function" && typeof bridge.dropCommit === "function";
   const [over, setOver] = useState(false);
   const depth = useRef(0);
@@ -140,9 +144,9 @@ function FolderCard({ project, onClose }: { project: ProjectSummary; onClose: ()
     if (!canDrop) return;
     return bridge!.onDrop!((projectId, d) => projectId === project.id && dropped.current(d));
   }, [canDrop, bridge, project.id]);
-  const dragProps = canDrop
+  const dragProps = canDrop || toContext
     ? {
-        "data-files-drop": project.id,
+        ...(toContext ? {} : { "data-files-drop": project.id }),
         onDragEnter: (e: React.DragEvent) => {
           if (!hasFiles(e)) return;
           e.preventDefault();
@@ -155,22 +159,28 @@ function FolderCard({ project, onClose }: { project: ProjectSummary; onClose: ()
           depth.current = Math.max(0, depth.current - 1);
           if (depth.current === 0) setOver(false);
         },
-        onDrop: () => {
+        onDrop: (e: React.DragEvent) => {
           depth.current = 0;
           setOver(false);
+          if (!toContext || !hasFiles(e)) return;
+          e.preventDefault();
+          void add.upload(Array.from(e.dataTransfer.files));
         },
       }
     : {};
 
   if (shares.data === undefined) return <section className="side-card folder-card"><div className="folder-loading"><Spinner /></div></section>;
   const empty = shares.data.length === 0;
-  const overlay = over && <DropOverlay />;
+  const overlay = over && (toContext ? <ContextDropOverlay /> : <DropOverlay />);
 
   return (
     <section className="side-card folder-card" aria-label="Files" {...dragProps}>
       <header className="side-card-head">
         <span className="side-card-title grow">
-          <span ref={strip} className="notes-filter files-tabs" role="tablist" aria-label="Files, designs, scripts and services">
+          <span ref={strip} className="notes-filter files-tabs" role="tablist" aria-label="Context, files, designs, scripts and services">
+            <button type="button" role="tab" aria-selected={tab === "context"} className={`notes-tab ${tab === "context" ? "on" : ""}`} onClick={() => pickTab("context")}>
+              Context
+            </button>
             <button type="button" role="tab" aria-selected={tab === "files"} className={`notes-tab ${tab === "files" ? "on" : ""}`} onClick={() => pickTab("files")}>
               Files
             </button>
@@ -246,6 +256,7 @@ function FolderCard({ project, onClose }: { project: ProjectSummary; onClose: ()
           </span>
           {tab === "files" && !empty && <FolderInfo />}
         </span>
+        {tab === "context" && <ContextAddMenu add={add} />}
         {tab === "designs" && design.available && (
           <IconButton label="New design" onClick={design.create} className="sm">
             <Plus size={ICON_SM} strokeWidth={STROKE} />
@@ -256,7 +267,9 @@ function FolderCard({ project, onClose }: { project: ProjectSummary; onClose: ()
           <PanelRightClose size={ICON_SM} strokeWidth={STROKE} />
         </IconButton>
       </header>
-      {tab === "scripts" && scriptsApi ? (
+      {tab === "context" ? (
+        <ContextBody project={project} add={add} />
+      ) : tab === "scripts" && scriptsApi ? (
         <ScriptsBody project={project} info={scripts.info} version={scripts.version} execOn={local?.caps?.exec === true} bridge={scriptsApi} />
       ) : tab === "supabase" ? (
         <SupabaseBody project={project} sup={sup} />
@@ -271,6 +284,7 @@ function FolderCard({ project, onClose }: { project: ProjectSummary; onClose: ()
       ) : (
         <FolderBody project={project} rows={shares.data} share={share} />
       )}
+      {add.ui}
       {overlay}
     </section>
   );

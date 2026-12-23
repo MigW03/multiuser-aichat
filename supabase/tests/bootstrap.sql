@@ -16,6 +16,12 @@ create table auth.users (
   raw_user_meta_data jsonb not null default '{}',
   email_confirmed_at timestamptz
 );
+create table auth.identities (
+  user_id uuid references auth.users (id) on delete cascade,
+  provider text not null,
+  identity_data jsonb not null default '{}',
+  last_sign_in_at timestamptz
+);
 create function auth.uid() returns uuid language sql stable as $$
   select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid
 $$;
@@ -30,3 +36,10 @@ create function realtime.topic() returns text language sql stable as $$ select c
 grant execute on function realtime.topic() to authenticated;
 
 create publication supabase_realtime;
+
+create schema storage;
+create table storage.buckets (id text primary key, name text not null, public boolean not null default false, file_size_limit bigint, allowed_mime_types text[]);
+
+create schema extensions;
+grant usage on schema extensions to anon, authenticated, service_role;
+create extension pgcrypto schema extensions;

@@ -11,6 +11,9 @@ import type {
   DesignWriteResult,
   FolderDesignResult,
   ChatGptPollResponse,
+  ContextContent,
+  ContextKind,
+  ContextVersionList,
   ChatGptStartResponse,
   ChatGptUsage,
   ImageUrlsResponse,
@@ -100,6 +103,21 @@ async function sendFile<T>(path: string, file: Blob): Promise<T> {
   return json;
 }
 
+/** GETs a file as it is. Same errors as `call`. */
+async function getFile(path: string): Promise<Blob> {
+  const { data } = await supabase.auth.getSession();
+  const token = data.session?.access_token;
+  if (!token) throw new ApiRequestError("You are signed out.", 401);
+  let res: Response;
+  try {
+    res = await fetch(`${config.serverUrl}${path}`, { headers: { authorization: `Bearer ${token}` } });
+  } catch {
+    throw new ApiRequestError("Could not reach the chat server. Is it running?", 0);
+  }
+  if (!res.ok) throw new ApiRequestError(((await res.json().catch(() => ({}))) as Partial<ApiError>).error ?? `Request failed (${res.status})`, res.status);
+  return res.blob();
+}
+
 export type InviteRow = Omit<PendingInvite, "token"> & { link: string };
 export type InviteCreated = { id: string; link: string; expires_at: string; emailed: boolean };
 
@@ -159,6 +177,20 @@ export const api = {
   addNote: (projectId: string, body: { title: string; body: string; fromMessage?: string; provider?: string; model?: string }) => call<{ id: string }>("POST", `/api/projects/${projectId}/notes`, body),
   updateNote: (projectId: string, noteId: string, body: { title: string; body: string }) => call<{ ok: true }>("PATCH", `/api/projects/${projectId}/notes/${noteId}`, body),
   deleteNote: (projectId: string, noteId: string) => call<{ ok: true }>("DELETE", `/api/projects/${projectId}/notes/${noteId}`),
+
+  /** The project's context: its spec files (.md) and sources (uploads and links). The list itself is read live from the database. */
+  contextAddSpec: (projectId: string, body: { name: string; body: string; unique?: boolean }) => call<{ id: string; name: string }>("POST", `/api/projects/${projectId}/context/specs`, body),
+  contextAddLink: (projectId: string, body: { url: string; name?: string }) => call<{ id: string; name: string }>("POST", `/api/projects/${projectId}/context/links`, body),
+  contextUpload: (projectId: string, file: File) => sendFile<{ id: string; name: string; kind: ContextKind }>(`/api/projects/${projectId}/context/upload?${new URLSearchParams({ name: file.name })}`, file),
+  contextRead: (projectId: string, id: string, version?: number) => call<ContextContent>("GET", `/api/projects/${projectId}/context/${id}${version ? `?version=${version}` : ""}`),
+  /** Saves a spec. `baseVersion`: the version the text was made from. */
+  contextSave: (projectId: string, id: string, body: string, baseVersion: number) => call<{ version: number }>("PUT", `/api/projects/${projectId}/context/${id}`, { body, baseVersion }),
+  contextRename: (projectId: string, id: string, name: string) => call<{ name: string }>("PATCH", `/api/projects/${projectId}/context/${id}`, { name }),
+  contextDelete: (projectId: string, id: string) => call<{ ok: true }>("DELETE", `/api/projects/${projectId}/context/${id}`),
+  contextVersions: (projectId: string, id: string) => call<ContextVersionList>("GET", `/api/projects/${projectId}/context/${id}/versions`),
+  contextRestore: (projectId: string, id: string, version: number, baseVersion: number) => call<{ version: number }>("POST", `/api/projects/${projectId}/context/${id}/restore`, { version, baseVersion }),
+  contextDownload: (projectId: string, id: string) => call<{ url: string }>("GET", `/api/projects/${projectId}/context/${id}/download`),
+  contextPicture: (projectId: string, id: string) => getFile(`/api/projects/${projectId}/context/${id}/picture`),
 
   /** The project's designs (they belong to the project; the server keeps them). */
   designList: (projectId: string) => call<DesignList>("GET", `/api/projects/${projectId}/designs`),

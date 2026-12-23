@@ -99,6 +99,19 @@ A register of the places where the app shows or runs content it does not trust, 
 
 ---
 
+## 8. Project context: uploaded files are parsed on the server (server, every member)
+
+- **Whose content:** any member of the project adds, edits, renames and deletes; every member reads.
+- **Walls:** each route checks membership, and each `app_context_*` function checks it again (service role only). Clients have no access to the text table. Object keys are built from two checked UUIDs, never from a file name.
+- **Parsing:** PDF and Word files are opened in a worker thread with no environment variables, 192 MB and 30 s, two at a time; only text comes back. The Word reader takes one named entry of the zip, at most 30 MB unpacked. Links are stored, never fetched.
+- **What the content can do:** specs are drawn by the same Markdown component as AI answers (no raw HTML, no remote pictures). Pictures are served only when their bytes are a PNG, JPEG, GIF or WebP, with a sandbox policy. Other files download from R2 as attachments, by an address valid for 60 s.
+- **Secrets:** a spec, link or text file that looks like it holds a key is refused; text read from PDF and Word files is masked, but the original can still be downloaded.
+- **Limits:** 25 MB a file, 1 GB and 300 files a project, 40,000 characters a spec, 3 uploads in memory at once, rate limits per person.
+- **Kept afterwards:** deleted files for 30 days; members can still see the name of a deleted file through the database, not its text.
+- **Re-audit when:** the AI reads or writes context (its text is untrusted), links are fetched, or `unpdf` is upgraded.
+
+---
+
 ## Questions an audit should ask of every new surface like these
 
 1. Whose content is it, and who decides to look at it or run it? Is there a confirmation the page cannot click?

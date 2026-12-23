@@ -279,6 +279,17 @@ A shared `.html` file can run with its scripts, styles and pictures in the previ
 - **Why not CDN libraries:** a file from a teammate could otherwise send the host's shared files to the internet. Allowing it is a separate decision for the owner.
 - **Security notes for audits (walls, what is left over, what was verified):** [security-notes.md](security-notes.md), section 3.
 
+## Project context (dev branch, 2026-12-23)
+
+Each project has a Context: a set of Markdown spec files that say what the project is about, and the sources behind them. Notes stay separate; a note becomes context only when someone picks "Add to Context", which copies it. Wireframes: `/mnt/project-files/knowledge-base-design/` in the project. This is step 1: people read and write it; the AI does not use it yet.
+
+- **Data (migration 0032):** `project_context_files` is the list (`spec`, `file` or `link`; members read it through RLS and get live changes). `project_context_versions` holds the text of every version (last 100, no client access). Writes go through `app_context_*` (service role). A deleted file is kept 30 days, then its rows and its object go.
+- **Uploads** are objects in R2 under `context/<project>/<file>`. A `.md` file becomes a spec. Text is read out of text, PDF and Word files (`server/src/text-extract.ts`, in a worker thread with a time and memory limit).
+- **Server:** `server/src/project-context.ts` (checks, keys, versions), `server/src/routes/context.ts` (`/api/projects/:id/context/...`). A save names the version it started from; a newer one answers 409 `stale`.
+- **UI:** `ui/src/components/ContextUi.tsx`: the Context tab (first in the right column) and `ContextPanel`, which shows a file in the main section in place of the chat, with Edit, History and Restore. Unsaved text is kept in memory per file. When someone else saves the file meanwhile, their lines are merged into the text being typed (`ui/src/lib/merge3.ts`, line by line, in the browser); lines both changed are picked by the person in a compare view. Others see a change when it is saved, not while it is typed.
+- **Deploy order:** migration 0032 first, then the server, then the web app: the app listens to the new table.
+- **Security notes for audits:** [security-notes.md](security-notes.md), section 8.
+
 ## Design mode (dev branch, 2026-10-23)
 
 People and the AI design screens together on a canvas, then turn a board into code. Desktop and web. Since 2026-10-23 (migration 0024) a design belongs to the project, not to a shared folder: every member sees and edits it, also when nobody's computer is on. Wireframes and the five decisions Miguel approved: `/mnt/project-files/design-mode/` in the project. Snapping is ported from figcraft (MIT, credited in `ui/src/lib/designSnap.ts`); selection, stack reorder and Hug/Fill/Fixed follow its behaviour. The canvas itself is ours and draws HTML, not vector shapes.

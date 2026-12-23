@@ -1,4 +1,4 @@
-import { canManagePeople, DEFAULT_CHAT_TITLE, IMAGE_LIMITS, IMAGE_ONLY_TEXT, isExcerptOf, isLocalProvider, isPlanProvider, LIMITS, parseDesignMarker, PROVIDER_IDS, PROVIDER_LABELS, REASONING_LEVELS, type EditMessageResponse, type MessageMeta, type ImageUrlsResponse, type Role, type SendMessageResponse, type SkipReason } from "@mc/shared";
+import { canManagePeople, CARD_LIMITS, DEFAULT_CHAT_TITLE, IMAGE_LIMITS, IMAGE_ONLY_TEXT, isExcerptOf, isLocalProvider, isPlanProvider, keepMark, LIMITS, parseDesignMarker, PROVIDER_IDS, PROVIDER_LABELS, REASONING_LEVELS, splitCards, withCards, type EditMessageResponse, type MessageMeta, type ImageUrlsResponse, type Role, type SendMessageResponse, type SkipReason } from "@mc/shared";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { rateLimit, type AuthVars } from "../auth.ts";
@@ -380,6 +380,45 @@ messages.post("/:id/undo-context", rateLimit("undo-context", 30, 60_000), async 
   }
   const { error } = await admin.from("messages").update({ meta: { ...meta, context: meta.context!.map((s, i) => (i === at ? { ...s, u: true } : s)) } }).eq("id", id);
   return error ? dbError(c, error) : c.json({ ok: true });
+});
+
+// A person picks which side of a conflict card is right. The card is read from the message (only the server writes answers, and it
+// checked the card when it was made), so the request names just the card and the pick. When the source or other words win, Context
+// is changed here, in the person's name, as if they had edited the file.
+const pickBody = z.object({ card: z.number().int().min(0).max(20), pick: z.enum(["context", "source", "other"]), text: z.string().trim().min(1).max(CARD_LIMITS.textChars).optional() }).refine((b) => b.pick !== "other" || !!b.text);
+/** Messages whose card is being picked right now: two people can tap at once. One server instance. */
+const picking = new Set<string>();
+messages.post("/:id/pick", rateLimit("pick", 30, 60_000), async (c) => {
+  const id = c.req.param("id");
+  const parsed = pickBody.safeParse(await c.req.json().catch(() => null));
+  if (!uuid.safeParse(id).success || !parsed.success) return c.json({ error: "Invalid request" }, 400);
+  const userId = c.get("userId");
+  if (picking.has(id)) return c.json({ error: "Someone else is picking right now." }, 409);
+  picking.add(id);
+  try {
+    const { data: row } = await admin.from("messages").select("id, chat_id, role, status, content").eq("id", id).maybeSingle();
+    if (!row || row.role !== "assistant" || !(await canAccess(userId, row.chat_id as string))) return c.json({ error: NOT_FOUND }, 404);
+    if (row.status !== "done") return c.json({ error: "That answer is still being written." }, 409);
+    const { text, cards } = splitCards(row.content as string);
+    const card = cards[parsed.data.card];
+    if (card?.kind !== "conflict") return c.json({ error: NOT_FOUND }, 404);
+    if (card.done) return c.json({ error: "Someone already picked.", code: "picked" }, 409);
+    const { data: chat } = await admin.from("chats").select("project_id").eq("id", row.chat_id).maybeSingle();
+    const projectId = chat?.project_id as string | null | undefined;
+    if (!projectId) return c.json({ error: NOT_FOUND }, 404);
+    const { pick } = parsed.data;
+    const words = pick === "other" ? keepMark(card.old, parsed.data.text!.replace(/\s+/g, " ")) : card.now;
+    if (pick !== "context") await projectContext.replaceText(userId, projectId, card.id, card.old, words);
+    const done = { pick, by: userId, ...(pick === "other" ? { text: words } : {}) };
+    const { error } = await admin.from("messages").update({ content: withCards(text, cards.map((x) => (x === card ? { ...card, done } : x))) }).eq("id", id);
+    return error ? dbError(c, error) : c.json({ ok: true });
+  } catch (e) {
+    if (e instanceof ContextError) return c.json({ error: e.message, code: e.code }, e.code === "not_found" ? 404 : e.code === "secrets" ? 422 : 409);
+    console.error("[context] pick:", e instanceof Error ? e.message : "unknown error");
+    return c.json({ error: "That could not be saved. Try again in a moment." }, 502);
+  } finally {
+    picking.delete(id);
+  }
 });
 
 // Changes the words of a message. Only its author can (the browser has no write access to messages), and only once the AI

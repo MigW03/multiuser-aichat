@@ -1,4 +1,4 @@
-import { isLocalProvider, isSmartModel, type ProviderId } from "@mc/shared";
+import { isLocalProvider, isSmartModel, plainCards, type ProviderId } from "@mc/shared";
 import { askModel, cleanTitle, type TitleModel } from "./chat-title.ts";
 import { getUserKey } from "./keys.ts";
 import { admin } from "./supabase.ts";
@@ -34,7 +34,7 @@ async function sourceOf(projectId: string, userId: string, messageId: string): P
     const { data: asked } = await admin.from("messages").select("content").eq("chat_id", msg.chat_id).eq("run_id", msg.run_id).eq("role", "user").order("seq");
     question = ((asked ?? []) as { content: string }[]).map((m) => m.content).join("\n\n");
   }
-  return { question, answer: msg.content as string };
+  return { question, answer: plainCards(msg.content as string) };
 }
 
 export type NoteTitleDeps = {

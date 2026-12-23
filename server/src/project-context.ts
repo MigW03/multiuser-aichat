@@ -279,6 +279,23 @@ export function createProjectContext(deps: { db?: ContextDb; store?: () => Objec
       }
     },
 
+    /** Puts `next` where `old` stands in a spec, in a person's name. Refused when `old` is not there exactly once any more. */
+    async replaceText(userId: string, projectId: string, fileId: string, old: string, next: string): Promise<void> {
+      for (let tries = 0; ; tries++) {
+        const row = await find(userId, projectId, fileId);
+        const body = await db.body(row.id, row.version);
+        if (body === null) throw new ContextError("not_found", "That version is no longer kept.");
+        const at = body.indexOf(old);
+        if (at < 0 || body.indexOf(old, at + 1) >= 0) throw new ContextError("stale", "That line was changed since. Open the file to see what it says now.");
+        try {
+          await saveText(userId, row, body.slice(0, at) + next + body.slice(at + old.length), row.version, false);
+          return;
+        } catch (e) {
+          if (!(e instanceof ContextError && e.code === "stale") || tries >= 3) throw e;
+        }
+      }
+    },
+
     async addLink(userId: string, projectId: string, link: string, name?: string): Promise<{ id: string; name: string }> {
       await member(userId, projectId);
       const url = contextUrl(link);

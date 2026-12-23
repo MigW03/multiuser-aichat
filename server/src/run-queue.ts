@@ -7,6 +7,7 @@ import {
   isSmartModel,
   LIMITS,
   PROVIDER_LABELS,
+  withCards,
   type AiEditState,
   type AiErrorCode,
   type ApprovalDoneEvent,
@@ -23,6 +24,7 @@ import {
 import { APICallError, stepCountIs, streamText, type ModelMessage, type ToolSet } from "ai";
 import { randomUUID } from "node:crypto";
 import { answerSlot } from "./answer-slot.ts";
+import { ASK_TOOL_NAMES, askInstructions, askTools, type CardUse } from "./ask-tools.ts";
 import { designAi } from "./design-events.ts";
 import { attachmentInstructions, attachmentTools } from "./attachment-tools.ts";
 import { createAttachments, createLinkBook } from "./attachments.ts";
@@ -50,7 +52,7 @@ import { ClaudeCodeError } from "./claude-code-error.ts";
 import { COMPACT_LOCK_SECONDS, compactChat, newestCard, type Payer } from "./compaction.ts";
 import { afterCard, withSummaryBlock } from "./compaction-core.ts";
 import { getUserKey } from "./keys.ts";
-import { newestPictureIds, promptName, toModelMessages, transcriptText, withinBudget, type Row } from "./model-messages.ts";
+import { newestPictureIds, promptName, said, toModelMessages, transcriptText, withinBudget, type Row } from "./model-messages.ts";
 import { languageModel, ProviderError, reasoningOptions } from "./providers.ts";
 import { getSmart, smartModelInfo } from "./smart.ts";
 import { createDesigns } from "./project-designs.ts";
@@ -305,6 +307,8 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
   const auto: { chosen: boolean; fallback: string | null } = { chosen: false, fallback: null };
   /** Designs this answer started saving, so open canvases are unlocked when it ends, however it ends. */
   const designs = { projectId: "", paths: new Set<string>() };
+  /** The cards that go under this answer: questions, and conflicts with Context. */
+  const cardUse: CardUse = { cards: [], asked: false };
   /** What this answer saved to the project's Context. It shows under the answer however the answer ends. */
   const contextUse: ContextToolUse = { saves: [...(assistant.meta?.context ?? [])], outside: false };
   const savedMeta = (): MessageMeta => (contextUse.saves.length ? { context: fitSaves(contextUse.saves).context } : {});
@@ -422,7 +426,7 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
       const mine = rows.filter((r) => batchIds.includes(r.id));
       picking = choose({
         latest: mine.map((r) => r.content).join("\n\n"),
-        context: rows.filter((r) => !batchIds.includes(r.id) && r.kind === "message").map((r) => ({ from: r.role === "assistant" ? "ai" : "person", text: r.content })),
+        context: rows.filter((r) => !batchIds.includes(r.id) && r.kind === "message").map((r) => ({ from: r.role === "assistant" ? "ai" : "person", text: said(r) })),
         pictures: mine.some((r) => r.images.length > 0),
         tools: true,
       });
@@ -451,7 +455,7 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
       if (projectId) {
         noting = noteTools(notesFor(db, chatId, projectId, authorId));
         promptContext = await loadPromptContext(projectContext, authorId, projectId);
-        if (promptContext) knowing = contextTools(projectContext, { userId: authorId, projectId }, contextUse, promptContext);
+        if (promptContext) knowing = { ...contextTools(projectContext, { userId: authorId, projectId }, contextUse, promptContext), ...askTools(projectContext, { userId: authorId, projectId }, cardUse) };
         // In the Project chat only, and never in a side chat: the AI may open a side chat, or offer one, as the project allows.
         if (chatRow?.is_main === true) {
           const { data: proj } = await db.from("projects").select("ai_side_chats").eq("id", projectId).maybeSingle();
@@ -512,7 +516,7 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
         return { servers: [] } as McpState;
       });
       if (localState.servers.length || remoteState.servers.length) {
-        const reserved = [...Object.keys(folder?.tools ?? {}), ...Object.keys(designing ?? {}), ...Object.keys(attaching?.tools ?? {}), ...Object.keys(noting ?? {}), ...CONTEXT_TOOL_NAMES, ...Object.keys(skilling ?? {}), "panel_list", "panel_draft", "panel_request_delete"];
+        const reserved = [...Object.keys(folder?.tools ?? {}), ...Object.keys(designing ?? {}), ...Object.keys(attaching?.tools ?? {}), ...Object.keys(noting ?? {}), ...CONTEXT_TOOL_NAMES, ...ASK_TOOL_NAMES, ...Object.keys(skilling ?? {}), "panel_list", "panel_draft", "panel_request_delete"];
         const localTools = localState.servers.length ? mcpTools((req: McpRequest, opts?: McpCallOptions) => mcpRelay.call(authorId, req, opts), localState, { reserved, signal: controller.signal, used: mcpUsed, ...(attaching ? { attach: { book: attachBook, saveFiles: attaching.saveToolFiles } } : {}) }) : {};
         const remoteTools = remoteState.servers.length ? mcpTools((req: McpRequest, opts?: McpCallOptions) => remoteMcp.call(authorId, req, opts), remoteState, { reserved: [...reserved, ...Object.keys(localTools)], signal: controller.signal, used: mcpUsed, ...(attaching ? { attach: { book: attachBook, saveFiles: attaching.saveToolFiles } } : {}) }) : {};
         connected = { tools: { ...localTools, ...remoteTools }, state: { servers: [...localState.servers, ...remoteState.servers] } };
@@ -563,11 +567,11 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
           streamError = error;
         },
         model,
-        instructions: `${instructions}${promptContext ? `\n\n${contextInstructions(promptContext, withTools)}` : ""}${folder ? `\n\n${folderInstructions(folderName, withTools, folder.caps.edit, folder.caps.git, folder.caps.exec, folder.editState)}` : ""}${projectRules ? `\n\n${projectRules}` : ""}${typedSkills ? `\n\n${typedSkills}` : ""}${withTools && skilling ? `\n\n${skillMenu}` : ""}${withTools && designing ? `\n\n${designInstructions()}` : ""}${withTools && attaching ? `\n\n${attachmentInstructions()}` : ""}${designsOff ? `\n\n${designsOffInstructions()}` : ""}${withTools && connected ? `\n\n${mcpInstructions(connected.state, asker)}` : ""}${withTools && noting ? `\n\n${noteInstructions}` : ""}${withTools && reporting ? `\n\n${reportInstructions}` : ""}${withTools && sideChatting && sideChatMode ? `\n\n${sideChatInstructions(sideChatMode)}` : ""}${withTools && panelling ? `\n\n${panelInstructions(asker, panelLinks)}` : ""}${panelsOff ? `\n\n${panelsOffInstructions(asker)}` : ""}`,
+        instructions: `${instructions}${promptContext ? `\n\n${contextInstructions(promptContext, withTools)}` : ""}${withTools && knowing ? `\n\n${askInstructions}` : ""}${folder ? `\n\n${folderInstructions(folderName, withTools, folder.caps.edit, folder.caps.git, folder.caps.exec, folder.editState)}` : ""}${projectRules ? `\n\n${projectRules}` : ""}${typedSkills ? `\n\n${typedSkills}` : ""}${withTools && skilling ? `\n\n${skillMenu}` : ""}${withTools && designing ? `\n\n${designInstructions()}` : ""}${withTools && attaching ? `\n\n${attachmentInstructions()}` : ""}${designsOff ? `\n\n${designsOffInstructions()}` : ""}${withTools && connected ? `\n\n${mcpInstructions(connected.state, asker)}` : ""}${withTools && noting ? `\n\n${noteInstructions}` : ""}${withTools && reporting ? `\n\n${reportInstructions}` : ""}${withTools && sideChatting && sideChatMode ? `\n\n${sideChatInstructions(sideChatMode)}` : ""}${withTools && panelling ? `\n\n${panelInstructions(asker, panelLinks)}` : ""}${panelsOff ? `\n\n${panelsOffInstructions(asker)}` : ""}`,
         messages,
         ...thinking,
         ...(Object.keys(providerOptions).length ? { providerOptions } : {}),
-        ...(withTools && (folder || connected || noting || knowing || designing || panelling || skilling || attaching || sideChatting || reporting) ? { tools: { ...connected?.tools, ...folder?.tools, ...designing, ...attachTools, ...noting, ...knowing, ...sideChatting, ...reporting, ...panelling, ...skilling }, stopWhen: stepCountIs(FOLDER_MAX_STEPS_EDIT) } : {}),
+        ...(withTools && (folder || connected || noting || knowing || designing || panelling || skilling || attaching || sideChatting || reporting) ? { tools: { ...connected?.tools, ...folder?.tools, ...designing, ...attachTools, ...noting, ...knowing, ...sideChatting, ...reporting, ...panelling, ...skilling }, stopWhen: [stepCountIs(FOLDER_MAX_STEPS_EDIT), () => cardUse.asked] } : {}),
         abortSignal: controller.signal,
         timeout: { totalMs: (runSeconds - 30) * 1000 },
       });
@@ -607,9 +611,10 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
     }
     if (controller.signal.aborted) throw new UserFacing("stopped", "Stopped.");
     if (streamError) throw streamError;
-    if (!text.trim()) throw new UserFacing("other", "The model returned an empty reply.");
+    if (!text.trim() && !cardUse.cards.length) throw new UserFacing("other", "The model returned an empty reply.");
     // A draft written out as JSON for the person to paste is replaced by what really happened (nothing can be pasted anywhere).
     if (panelling) text = withoutPastedDraft(text, panelStats);
+    text = withCards(text, cardUse.cards);
     const kept = fitSaves(contextUse.saves);
     if (folder || designing || mcpUsed.size || skillsUsed.size) meta = { ...meta, ...fitFiles(use, kept.size) };
     if (kept.context.length) meta = { ...meta, context: kept.context };
@@ -620,7 +625,7 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
   } catch (err) {
     if (err instanceof UserFacing && err.code === "stopped" && text.trim()) {
       // Stopping keeps what was written so far.
-      await db.from("messages").update({ content: text, status: "done", ...(!summary ? { meta: { ...savedMeta(), ...(auto.chosen ? { smart: true, ...(auto.fallback ? { smart_fallback: auto.fallback } : {}) } : {}) } } : {}) }).eq("id", assistant.id);
+      await db.from("messages").update({ content: withCards(text, cardUse.cards), status: "done", ...(!summary ? { meta: { ...savedMeta(), ...(auto.chosen ? { smart: true, ...(auto.fallback ? { smart_fallback: auto.fallback } : {}) } : {}) } } : {}) }).eq("id", assistant.id);
       await db.from("messages").update({ status: "done" }).in("id", batchIds);
     } else {
       // Everyone in the chat sees this message, so provider details stay in the server log.

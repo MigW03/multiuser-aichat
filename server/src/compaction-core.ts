@@ -1,7 +1,7 @@
 import { COMPACT_KEEP_MESSAGES, COMPACT_MIN_MESSAGES, COMPACT_TRIGGER_CHARS } from "@mc/shared";
 import { APICallError, type ModelMessage } from "ai";
 import { ClaudeCodeError } from "./claude-code-error.ts";
-import { clip, MESSAGE_CHAR_LIMIT, sideChatNote, type Row } from "./model-messages.ts";
+import { clip, MESSAGE_CHAR_LIMIT, said, sideChatNote, type Row } from "./model-messages.ts";
 import { ProviderError } from "./provider-error.ts";
 
 // Pure parts of auto compaction (see compaction.ts for the part that talks to the database and the model).
@@ -51,7 +51,7 @@ export function transcriptLine(r: Row, names: Map<string, string>): string {
   }
   const who = r.role === "assistant" ? "AI" : (names.get(r.author_id ?? "") ?? "Someone");
   const pictures = r.images.length ? ` [${r.images.length} ${r.images.length === 1 ? "picture" : "pictures"} attached]` : "";
-  return `[${day(r.created_at)}] ${who}: ${clip(r.content)}${pictures}`;
+  return `[${day(r.created_at)}] ${who}: ${clip(said(r))}${pictures}`;
 }
 
 /** The lines in groups that each fit one model call (a line is never split). */

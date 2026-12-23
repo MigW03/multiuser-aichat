@@ -1,0 +1,680 @@
+import { CONTEXT_LIMITS, contextUrl, PROJECT_SPEC, PROJECT_SPEC_TEMPLATE, specName, type ContextContent, type ContextFile, type ContextVersion, type ProjectSummary } from "@mc/shared";
+import { ChevronLeft, Download, ExternalLink, FileText, FileUp, Image as ImageIcon, Link2, MoreHorizontal, Pencil, Plus, Trash2, Upload, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { api, ApiRequestError } from "../api.ts";
+import { fetchProjectMembers, notifyChanged, useApp, useLive } from "../data.tsx";
+import { groupContext, sourceLine, specDraft } from "../lib/contextFiles.ts";
+import { listTime } from "../lib/time.ts";
+import { supabase } from "../supabase.ts";
+import { ConfirmDialog, RenameDialog } from "./Dialogs.tsx";
+import { Button, Dialog, ErrorLine, Field, ICON, ICON_SM, IconButton, Menu, Spinner, STROKE, TextInput, useToast } from "./kit.tsx";
+import { Markdown } from "./Markdown.tsx";
+
+// A project's context, as the approved boards draw it (knowledge-base-design 1 and 2): a tab in the right column with the spec
+// files (Markdown that people and the AI write) and the sources (uploads and links). A click opens a file in the main
+// section, in place of the chat. Everyone in the project can add, edit, rename and delete. The list is live.
+
+const messageOf = (e: unknown, fallback = "Something went wrong. Try again.") => (e instanceof Error && e.message ? e.message : fallback);
+const COLUMNS = "id, project_id, kind, name, summary, version, url, bytes, readable, created_by, updated_by, by_ai, created_at, updated_at";
+
+export function useContextFiles(projectId: string) {
+  return useLive<ContextFile[]>(async () => {
+    const { data, error } = await supabase.from("project_context_files").select(COLUMNS).eq("project_id", projectId).is("deleted_at", null).order("updated_at", { ascending: false }).limit(CONTEXT_LIMITS.perProject);
+    if (error) throw new Error("Could not load the context.");
+    return (data ?? []) as unknown as ContextFile[];
+  }, [projectId]);
+}
+
+function useNames(projectId: string) {
+  const people = useLive(() => fetchProjectMembers(projectId), [projectId]);
+  return useCallback((id: string | null) => people.data?.find((p) => p.id === id)?.display_name ?? "Someone", [people.data]);
+}
+
+const iconOf = (f: ContextFile) => (f.kind === "link" ? Link2 : /\.(png|jpe?g|gif|webp)$/i.test(f.name) ? ImageIcon : FileText);
+
+// ------------------------------------------------------------------ adding
+
+type Adding = "spec" | "link" | null;
+
+/** Everything that adds to a project's context: the file picker, dropped files, and the two small dialogs. */
+export function useContextAdd(project: ProjectSummary) {
+  const { context } = useApp();
+  const toast = useToast();
+  const input = useRef<HTMLInputElement>(null);
+  const [adding, setAdding] = useState<Adding>(null);
+  const [uploading, setUploading] = useState(0);
+
+  const upload = async (files: File[]) => {
+    if (files.length === 0) return;
+    setUploading((n) => n + files.length);
+    // One after the other: a big batch should not hold every connection.
+    for (const f of files) {
+      try {
+        if (f.size > CONTEXT_LIMITS.fileBytes) throw new Error("over 25 MB");
+        await api.contextUpload(project.id, f);
+        notifyChanged();
+      } catch (e) {
+        toast.push(`${f.name}: ${messageOf(e)}`, "error");
+      }
+      setUploading((n) => n - 1);
+    }
+  };
+
+  const startProject = async () => {
+    try {
+      const r = await api.contextAddSpec(project.id, { name: PROJECT_SPEC, body: PROJECT_SPEC_TEMPLATE });
+      specDraft.set(r.id, { text: PROJECT_SPEC_TEMPLATE, base: 1 });
+      notifyChanged();
+      context.open(r.id);
+    } catch (e) {
+      toast.push(messageOf(e), "error");
+    }
+  };
+
+  return {
+    uploading,
+    upload,
+    startProject,
+    pick: () => input.current?.click(),
+    newSpec: () => setAdding("spec"),
+    newLink: () => setAdding("link"),
+    ui: (
+      <>
+        <input
+          ref={input}
+          type="file"
+          multiple
+          hidden
+          onChange={(e) => {
+            void upload(Array.from(e.target.files ?? []));
+            e.target.value = "";
+          }}
+        />
+        {adding === "spec" && <NewSpecDialog projectId={project.id} onClose={() => setAdding(null)} />}
+        {adding === "link" && <NewLinkDialog projectId={project.id} onClose={() => setAdding(null)} />}
+      </>
+    ),
+  };
+}
+
+export function ContextAddMenu({ add }: { add: ReturnType<typeof useContextAdd> }) {
+  return (
+    <Menu
+      label="Add to Context"
+      align="end"
+      items={[
+        { label: "New .md file", icon: <FileText size={ICON_SM} strokeWidth={STROKE} />, onSelect: add.newSpec },
+        { label: "Upload files", icon: <FileUp size={ICON_SM} strokeWidth={STROKE} />, onSelect: add.pick },
+        { label: "Paste a link", icon: <Link2 size={ICON_SM} strokeWidth={STROKE} />, onSelect: add.newLink },
+      ]}
+      trigger={({ toggle, open }) => (
+        <IconButton label="Add to Context" className="sm" onClick={toggle} aria-haspopup="menu" aria-expanded={open}>
+          <Plus size={ICON_SM} strokeWidth={STROKE} />
+        </IconButton>
+      )}
+    />
+  );
+}
+
+function NewSpecDialog({ projectId, onClose }: { projectId: string; onClose: () => void }) {
+  const { context } = useApp();
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const file = specName(name);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (!file) return setError("Enter a name.");
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api.contextAddSpec(projectId, { name, body: "" });
+      // It opens ready to type in.
+      specDraft.set(r.id, { text: "", base: 1 });
+      notifyChanged();
+      onClose();
+      context.open(r.id);
+    } catch (err) {
+      setError(messageOf(err));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog title="New .md file" onClose={onClose}>
+      <form className="col" style={{ gap: 16 }} onSubmit={submit}>
+        <Field label="Name" htmlFor="context-name" hint={file ? `Saved as ${file}. Everyone in the project can edit it.` : "Everyone in the project can edit it."}>
+          <TextInput id="context-name" value={name} maxLength={CONTEXT_LIMITS.nameChars} placeholder="Payment rules" onChange={(e) => setName(e.target.value)} data-autofocus />
+        </Field>
+        <ErrorLine>{error}</ErrorLine>
+        <div className="dialog-actions">
+          <Button onClick={onClose}>Cancel</Button>
+          <Button type="submit" variant="primary" busy={busy}>
+            Create
+          </Button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+function NewLinkDialog({ projectId, onClose }: { projectId: string; onClose: () => void }) {
+  const [url, setUrl] = useState("");
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (!contextUrl(url)) return setError("Paste a full web address that starts with https://.");
+    setBusy(true);
+    setError(null);
+    try {
+      await api.contextAddLink(projectId, { url, ...(name.trim() ? { name: name.trim() } : {}) });
+      notifyChanged();
+      onClose();
+    } catch (err) {
+      setError(messageOf(err));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog title="Paste a link" onClose={onClose}>
+      <form className="col" style={{ gap: 16 }} onSubmit={submit}>
+        <Field label="Address" htmlFor="context-url">
+          <TextInput id="context-url" value={url} maxLength={CONTEXT_LIMITS.urlChars} placeholder="https://" inputMode="url" onChange={(e) => setUrl(e.target.value)} data-autofocus />
+        </Field>
+        <Field label="Name (optional)" htmlFor="context-link-name">
+          <TextInput id="context-link-name" value={name} maxLength={CONTEXT_LIMITS.sourceNameChars} placeholder="Checkout card in ClickUp" onChange={(e) => setName(e.target.value)} />
+        </Field>
+        <ErrorLine>{error}</ErrorLine>
+        <div className="dialog-actions">
+          <Button onClick={onClose}>Cancel</Button>
+          <Button type="submit" variant="primary" busy={busy}>
+            Add
+          </Button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+// ------------------------------------------------------------------ the tab
+
+export function ContextBody({ project, add }: { project: ProjectSummary; add: ReturnType<typeof useContextAdd> }) {
+  const files = useContextFiles(project.id);
+  const { specs, sources } = useMemo(() => groupContext(files.data ?? []), [files.data]);
+
+  if (files.data === undefined) return <div className="folder-loading">{files.error ? <span className="small muted">{files.error}</span> : <Spinner />}</div>;
+  if (files.data.length === 0 && add.uploading === 0) {
+    return (
+      <div className="side-card-body folder-empty-body">
+        <FileText size={22} strokeWidth={1.75} aria-hidden />
+        <div className="strong">Nothing in Context yet</div>
+        <p className="small muted">Write down what this project is about, or drop files here. Everyone in {project.name} can read and edit it.</p>
+        <Button size="sm" variant="primary" onClick={() => void add.startProject()}>
+          Write {PROJECT_SPEC}
+        </Button>
+        <Button size="sm" onClick={add.pick}>
+          Add files
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <div className="side-card-body context-body">
+      <h3 className="context-group small muted">Specs</h3>
+      {specs.map((f) => (
+        <ContextRow key={f.id} project={project} file={f} line={f.summary || "Empty"} />
+      ))}
+      {!specs.some((f) => f.name === PROJECT_SPEC) && (
+        <button type="button" className="link-btn context-start small" onClick={() => void add.startProject()}>
+          Write {PROJECT_SPEC}
+        </button>
+      )}
+      <h3 className="context-group small muted">Sources</h3>
+      {sources.map((f) => (
+        <ContextRow key={f.id} project={project} file={f} line={sourceLine(f)} />
+      ))}
+      {add.uploading > 0 && (
+        <div className="row small muted context-uploading" role="status">
+          <Spinner /> Adding {add.uploading === 1 ? "1 file" : `${add.uploading} files`}…
+        </div>
+      )}
+      <button type="button" className="context-drop small muted" onClick={add.pick}>
+        Drop files here, or choose
+      </button>
+    </div>
+  );
+}
+
+function ContextRow({ project, file, line }: { project: ProjectSummary; file: ContextFile; line: string }) {
+  const { context } = useApp();
+  const Icon = iconOf(file);
+  return (
+    <div className={`context-row ${context.id === file.id ? "on" : ""}`}>
+      <button type="button" className="context-open" aria-current={context.id === file.id ? "true" : undefined} onClick={() => context.open(file.id)}>
+        <Icon size={ICON_SM} strokeWidth={STROKE} aria-hidden />
+        <span className="note-text">
+          <span className="note-title truncate">{file.name}</span>
+          <span className="small muted truncate">{line}</span>
+        </span>
+      </button>
+      <span className="note-menu">
+        <ContextFileMenu project={project} file={file} small />
+      </span>
+    </div>
+  );
+}
+
+function ContextFileMenu({ project, file, small }: { project: ProjectSummary; file: ContextFile; small?: boolean }) {
+  const { context } = useApp();
+  const [dialog, setDialog] = useState<"rename" | "delete" | null>(null);
+  return (
+    <>
+      <Menu
+        label="File options"
+        align="end"
+        portal
+        items={[
+          { label: "Rename", icon: <Pencil size={ICON_SM} strokeWidth={STROKE} />, onSelect: () => setDialog("rename") },
+          { label: "Delete", danger: true, icon: <Trash2 size={ICON_SM} strokeWidth={STROKE} />, onSelect: () => setDialog("delete") },
+        ]}
+        trigger={({ toggle, open }) => (
+          <IconButton label="File options" className={small ? `sm note-more ${open ? "open" : ""}` : ""} onClick={toggle} aria-haspopup="menu" aria-expanded={open}>
+            <MoreHorizontal size={small ? ICON_SM : ICON} strokeWidth={STROKE} />
+          </IconButton>
+        )}
+      />
+      {dialog === "rename" && (
+        <RenameDialog
+          title="Rename file"
+          label="Name"
+          initial={file.name}
+          max={file.kind === "spec" ? CONTEXT_LIMITS.nameChars : CONTEXT_LIMITS.sourceNameChars}
+          onClose={() => setDialog(null)}
+          onSave={async (name) => {
+            await api.contextRename(project.id, file.id, name);
+            notifyChanged();
+          }}
+        />
+      )}
+      {dialog === "delete" && (
+        <ConfirmDialog
+          title="Delete this file?"
+          confirmLabel="Delete file"
+          danger
+          onClose={() => setDialog(null)}
+          onConfirm={async () => {
+            await api.contextDelete(project.id, file.id);
+            specDraft.drop(file.id);
+            if (context.id === file.id) context.close();
+            notifyChanged();
+          }}
+        >
+          <b className="strong">{file.name}</b> leaves the Context of {project.name} for everyone. This can't be undone.
+        </ConfirmDialog>
+      )}
+    </>
+  );
+}
+
+// ------------------------------------------------------------------ a file, in the main section
+
+export function ContextPanel({ project, fileId, onClose }: { project: ProjectSummary; fileId: string; onClose: () => void }) {
+  const files = useContextFiles(project.id);
+  const nameOf = useNames(project.id);
+  const file = files.data?.find((f) => f.id === fileId) ?? null;
+  const [content, setContent] = useState<ContextContent | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [draft, setDraftState] = useState(() => specDraft.get(fileId));
+  const [history, setHistory] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const toast = useToast();
+
+  const setDraft = (d: typeof draft) => {
+    if (d) specDraft.set(fileId, d);
+    else specDraft.drop(fileId);
+    setDraftState(d);
+  };
+
+  // The text is read again when the list says there is a newer version.
+  const version = file?.version;
+  useEffect(() => {
+    if (version === undefined) return;
+    let live = true;
+    api.contextRead(project.id, fileId).then(
+      (r) => {
+        if (!live) return;
+        setContent(r);
+        setError(null);
+      },
+      (e: unknown) => live && setError(messageOf(e, "The file could not be opened.")),
+    );
+    return () => {
+      live = false;
+    };
+  }, [project.id, fileId, version, retry]);
+
+  // Esc goes back to the chat, unless something on top of the panel (a menu, a dialog) or a field has it.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.isContentEditable || /^(input|textarea|select)$/i.test(t.tagName))) return;
+      if (document.querySelector('[role="dialog"][aria-modal="true"], [role="menu"]')) return;
+      onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const download = () =>
+    void api.contextDownload(project.id, fileId).then(
+      (r) => window.open(r.url, "_blank", "noopener,noreferrer"),
+      (e: unknown) => toast.push(messageOf(e), "error"),
+    );
+
+  const gone = files.data !== undefined && !file;
+  const spec = file?.kind === "spec";
+  return (
+    <section className="chat-card file-card" aria-label={`File ${file?.name ?? ""}`}>
+      <header className="preview-bar file-bar">
+        <Button variant="ghost" size="sm" onClick={onClose} aria-label="Back to the chat" title="Back to the chat (Esc)">
+          <ChevronLeft size={ICON_SM} strokeWidth={STROKE} aria-hidden /> Chat
+        </Button>
+        <div className="file-title truncate" title={file?.name}>
+          <b>{file?.name}</b>
+          {file && (
+            <span className="small muted">
+              {" "}
+              {file.by_ai ? "AI for " : ""}
+              {nameOf(file.updated_by)}, {listTime(file.updated_at)}
+            </span>
+          )}
+        </div>
+        {spec && !draft && (
+          <Button variant="ghost" size="sm" aria-pressed={history} onClick={() => setHistory((v) => !v)}>
+            History
+          </Button>
+        )}
+        {spec && !draft && content && !history && (
+          <Button size="sm" onClick={() => setDraft({ text: content.body, base: content.version })}>
+            <Pencil size={ICON_SM} strokeWidth={STROKE} aria-hidden /> Edit
+          </Button>
+        )}
+        {file?.kind === "file" && (
+          <Button size="sm" onClick={download}>
+            <Download size={ICON_SM} strokeWidth={STROKE} aria-hidden /> Download
+          </Button>
+        )}
+        {file && !draft && <ContextFileMenu project={project} file={file} />}
+        <IconButton label="Close the file" onClick={onClose}>
+          <X size={ICON} strokeWidth={STROKE} />
+        </IconButton>
+      </header>
+      {gone ? (
+        <div className="file-body">
+          <div className="file-state">
+            <p className="muted">This file was deleted.</p>
+            <Button size="sm" onClick={onClose}>
+              Back to the chat
+            </Button>
+          </div>
+        </div>
+      ) : error && !content ? (
+        <div className="file-body">
+          <div className="file-state">
+            <p className="muted">{error}</p>
+            <Button size="sm" onClick={() => setRetry((n) => n + 1)}>
+              Try again
+            </Button>
+          </div>
+        </div>
+      ) : !file || !content ? (
+        <div className="file-body">
+          <div className="file-state muted small">
+            <Spinner />
+          </div>
+        </div>
+      ) : spec && draft ? (
+        <SpecEditor projectId={project.id} file={file} draft={draft} onDraft={setDraft} />
+      ) : spec && history ? (
+        <SpecHistory projectId={project.id} file={file} nameOf={nameOf} onDone={() => setHistory(false)} />
+      ) : (
+        <div className="file-body">
+          <FileContent projectId={project.id} file={file} content={content} onEdit={() => setDraft({ text: content.body, base: content.version })} />
+        </div>
+      )}
+    </section>
+  );
+}
+
+function FileContent({ projectId, file, content, onEdit }: { projectId: string; file: ContextFile; content: ContextContent; onEdit: () => void }) {
+  if (file.kind === "spec") {
+    return content.body.trim() ? (
+      <div className="file-markdown">
+        <Markdown text={content.body} />
+      </div>
+    ) : (
+      <div className="file-state">
+        <p className="muted">This file is empty.</p>
+        <Button size="sm" onClick={onEdit}>
+          Write in it
+        </Button>
+      </div>
+    );
+  }
+  if (file.kind === "link") {
+    return (
+      <div className="file-state">
+        <p className="muted context-url">{file.url}</p>
+        <a className="btn sm" href={contextUrl(file.url ?? "") ?? undefined} target="_blank" rel="noopener noreferrer">
+          <ExternalLink size={ICON_SM} strokeWidth={STROKE} aria-hidden /> Open link
+        </a>
+      </div>
+    );
+  }
+  if (content.image) return <ContextPicture projectId={projectId} file={file} />;
+  if (!file.readable) {
+    return (
+      <div className="file-state">
+        <p className="muted">This file can't be shown here. You can download it.</p>
+      </div>
+    );
+  }
+  return (
+    <>
+      <div className="preview-note small muted">The text found in this file. Download it to see the original.</div>
+      <pre className="context-text">{content.body}</pre>
+    </>
+  );
+}
+
+function ContextPicture({ projectId, file }: { projectId: string; file: ContextFile }) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let made: string | null = null;
+    let live = true;
+    api.contextPicture(projectId, file.id).then(
+      (blob) => {
+        if (!live) return;
+        made = URL.createObjectURL(blob);
+        setUrl(made);
+      },
+      (e: unknown) => live && setError(messageOf(e)),
+    );
+    return () => {
+      live = false;
+      if (made) URL.revokeObjectURL(made);
+    };
+  }, [projectId, file.id]);
+  return <div className="file-state">{error ? <p className="muted">{error}</p> : url ? <img className="context-picture" src={url} alt={file.name} /> : <Spinner />}</div>;
+}
+
+/** The text of a spec, typed in place. Unsaved text is kept while the app is open. */
+function SpecEditor({ projectId, file, draft, onDraft }: { projectId: string; file: ContextFile; draft: { text: string; base: number }; onDraft: (d: { text: string; base: number } | null) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const area = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => area.current?.focus(), []);
+  // Someone (or the AI) saved while this was being typed.
+  const behind = file.version !== draft.base;
+
+  async function save(base = draft.base) {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.contextSave(projectId, file.id, draft.text, base);
+      notifyChanged();
+      onDraft(null);
+    } catch (e) {
+      if (e instanceof ApiRequestError && e.code === "stale") notifyChanged();
+      setError(messageOf(e));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form
+      className="context-editor"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void save();
+      }}
+    >
+      <textarea
+        ref={area}
+        value={draft.text}
+        maxLength={CONTEXT_LIMITS.specChars}
+        aria-label={`Text of ${file.name}`}
+        placeholder="Write in Markdown. ## makes a section."
+        onChange={(e) => onDraft({ ...draft, text: e.target.value })}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !behind) {
+            e.preventDefault();
+            void save();
+          }
+        }}
+      />
+      <div className="context-editor-foot">
+        {behind ? <span className="small grow">Someone changed this file since you started. Saving yours replaces it; the other version stays in History.</span> : <span className="grow">{error && <ErrorLine>{error}</ErrorLine>}</span>}
+        <Button size="sm" onClick={() => onDraft(null)}>
+          {behind ? "Discard mine" : "Cancel"}
+        </Button>
+        {behind ? (
+          <Button size="sm" variant="primary" busy={busy} onClick={() => void save(file.version)}>
+            Save mine
+          </Button>
+        ) : (
+          <Button size="sm" variant="primary" type="submit" busy={busy}>
+            Save
+          </Button>
+        )}
+      </div>
+    </form>
+  );
+}
+
+function SpecHistory({ projectId, file, nameOf, onDone }: { projectId: string; file: ContextFile; nameOf: (id: string | null) => string; onDone: () => void }) {
+  const [versions, setVersions] = useState<ContextVersion[] | null>(null);
+  const [at, setAt] = useState<number>(file.version);
+  const [text, setText] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    api.contextVersions(projectId, file.id).then(
+      (r) => live && setVersions(r.versions),
+      (e: unknown) => live && setError(messageOf(e)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [projectId, file.id, file.version]);
+
+  useEffect(() => {
+    let live = true;
+    setText(null);
+    api.contextRead(projectId, file.id, at).then(
+      (r) => live && setText(r.body),
+      (e: unknown) => live && setError(messageOf(e)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [projectId, file.id, at]);
+
+  async function restore() {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.contextRestore(projectId, file.id, at, file.version);
+      notifyChanged();
+      onDone();
+    } catch (e) {
+      setError(messageOf(e));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="context-history">
+      <ol className="context-versions" aria-label="Versions">
+        {versions?.map((v) => (
+          <li key={v.version}>
+            <button type="button" aria-current={v.version === at ? "true" : undefined} onClick={() => setAt(v.version)}>
+              <span className="truncate">
+                {v.byAi ? "AI for " : ""}
+                {nameOf(v.by)}
+              </span>
+              <span className="small muted">
+                {listTime(v.at)}
+                {v.version === file.version ? " · now" : ""}
+              </span>
+            </button>
+          </li>
+        )) ?? (
+          <li className="folder-loading">
+            <Spinner />
+          </li>
+        )}
+      </ol>
+      <div className="file-body">
+        {(at !== file.version || error) && (
+          <div className="preview-note row small">
+            <span className="grow">{error ?? "An older version. Restoring it saves it as the newest one."}</span>
+            {at !== file.version && (
+              <Button size="sm" busy={busy} onClick={() => void restore()}>
+                Restore
+              </Button>
+            )}
+          </div>
+        )}
+        {text === null ? (
+          <div className="file-state">
+            <Spinner />
+          </div>
+        ) : (
+          <div className="file-markdown">{text.trim() ? <Markdown text={text} /> : <p className="muted">Empty.</p>}</div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Shown over the tab while files are dragged onto it. */
+export function ContextDropOverlay() {
+  return (
+    <div className="folder-drop" aria-hidden>
+      <Upload size={24} strokeWidth={STROKE} />
+      <b>Drop to add to Context</b>
+      <span>Uploaded, so everyone in the project can open them</span>
+    </div>
+  );
+}

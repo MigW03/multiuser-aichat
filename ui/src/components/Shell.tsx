@@ -28,6 +28,7 @@ import { ChatView } from "./ChatView.tsx";
 import { InviteDialog, type InviteTarget } from "./Dialogs.tsx";
 import { Landing } from "./EmptyStates.tsx";
 import { ApprovalDock } from "./Changes.tsx";
+import { ContextPanel } from "./ContextUi.tsx";
 import { DesignPanel } from "./design/DesignPanel.tsx";
 import { useDesignMode } from "./design/useDesignMode.tsx";
 import { FilePanel, type FileRequest } from "./FilePanel.tsx";
@@ -178,7 +179,12 @@ export function Shell({ userId }: { userId: string }) {
   const activeShares = useMemo(() => (shares.data ?? []).filter((r) => r.status === "active"), [shares.data]);
   const shareFolders = useMemo(() => activeShares.filter((r) => r.kind === "dir").map((r) => r.name), [activeShares]);
   const [fileReq, setFileReq] = useState<FileRequest | null>(null);
+  // A file of the project's context shows in the same place, one or the other.
+  const [contextId, setContextId] = useState<string | null>(null);
+  const closeContext = useCallback(() => setContextId(null), []);
   useEffect(() => setFileReq(null), [projectId, settingsOpen]);
+  // Picking a chat shows that chat, so the file steps aside.
+  useEffect(() => setContextId(null), [projectId, settingsOpen, activeChatId]);
   const closeFile = useCallback(() => setFileReq(null), []);
   const hasShares = activeShares.length > 0;
   // Design mode: a design file on the canvas beside the chat. Like the preview and a shared file, one of them shows at a time.
@@ -188,6 +194,7 @@ export function Shell({ userId }: { userId: string }) {
     onOpening: () => {
       setPreview(null);
       setFileReq(null);
+      setContextId(null);
       setFolderDrawer(false);
     },
   });
@@ -216,6 +223,7 @@ export function Shell({ userId }: { userId: string }) {
         (r) => {
           if (r.ok) {
             setFileReq(null);
+            setContextId(null);
             closeDesign();
             setPreview({ url: r.url, full: false, runPath: path });
           } else if (r.code !== "cancelled") toast.push(r.error || "The page could not be run.", "error");
@@ -232,6 +240,7 @@ export function Shell({ userId }: { userId: string }) {
       path: fileReq && !fileReq.guess ? fileReq.path : null,
       open: (path: string, guess = false) => {
         setPreview(null);
+        setContextId(null);
         closeDesign();
         setFileReq((cur) => ({ path, guess, n: (cur?.n ?? 0) + 1 }));
         setFolderDrawer(false);
@@ -257,12 +266,28 @@ export function Shell({ userId }: { userId: string }) {
       show: (url?: string) => {
         if (!previewApi) return;
         setFileReq(null);
+        setContextId(null);
         closeDesign();
         setPreview((cur) => ({ url: url ?? (cur?.runPath ? null : cur?.url) ?? null, full: cur?.full ?? false }));
       },
       close: () => setPreview(null),
     }),
     [previewApi, previewOpen, closeDesign],
+  );
+
+  const contextCtx = useMemo(
+    () => ({
+      id: contextId,
+      open: (id: string) => {
+        setPreview(null);
+        setFileReq(null);
+        closeDesign();
+        setContextId(id);
+        setFolderDrawer(false);
+      },
+      close: closeContext,
+    }),
+    [contextId, closeContext, closeDesign],
   );
 
   // The files column steps aside while the preview or a design is open beside the chat, and comes back when it closes.
@@ -356,9 +381,10 @@ export function Shell({ userId }: { userId: string }) {
         folderPanel: { open: folderOpen, drawer: narrow, toggle: toggleFolder },
         preview: previewCtx,
         files: filesCtx,
+        context: contextCtx,
         design: design.ctx,
       },
-    [me, reloadMe, keys, reloadKeys, choice, setChoice, folderOpen, narrow, toggleFolder, previewCtx, filesCtx, design.ctx],
+    [me, reloadMe, keys, reloadKeys, choice, setChoice, folderOpen, narrow, toggleFolder, previewCtx, filesCtx, contextCtx, design.ctx],
   );
 
   if (route.name === "reset") return <ResetPassword />;
@@ -463,10 +489,15 @@ export function Shell({ userId }: { userId: string }) {
         )}
         <main className={`main ${(previewApi && preview && !narrow && !preview.full) || (designShown && !narrow && !designShown.full) ? "with-preview" : ""}`} ref={mainRef}>
           {/* The chat stays mounted behind a full-size preview or design, so nothing typed or scrolled is lost. */}
-          <div className={`main-slot ${(preview && (narrow || preview.full)) || (fileReq && project) || (designShown && (narrow || designShown.full)) ? "hidden" : ""}`}>{main}</div>
+          <div className={`main-slot ${(preview && (narrow || preview.full)) || ((fileReq || contextId) && project) || (designShown && (narrow || designShown.full)) ? "hidden" : ""}`}>{main}</div>
           {fileReq && project && (
             <div className="file-slot">
               <FilePanel projectId={project.id} request={fileReq} folders={shareFolders} onClose={closeFile} />
+            </div>
+          )}
+          {contextId && project && (
+            <div className="file-slot">
+              <ContextPanel key={contextId} project={project} fileId={contextId} onClose={closeContext} />
             </div>
           )}
           {designShown && project && (

@@ -1,12 +1,12 @@
-// The tabs of the Files card: Files, Scripts, and one tab per linked service (Supabase, Vercel). The card is a narrow
+// The tabs of the Files card: Context, Files, Designs, Scripts, and one tab per linked service (Supabase, Vercel). The card is a narrow
 // column, so when two service tabs show, only the open one keeps its name; the other is just its icon.
 
-export type FilesTab = "files" | "designs" | "scripts" | "supabase" | "vercel" | `panel:${string}`;
+export type FilesTab = "context" | "files" | "designs" | "scripts" | "supabase" | "vercel" | `panel:${string}`;
 export const SERVICE_TABS = ["supabase", "vercel"] as const;
 
-/** Whether a tab shows its name. Files, Designs and Scripts always do; a service tab does when it is open or the only service tab. */
+/** Whether a tab shows its name. Context, Files, Designs and Scripts always do; a service tab does when it is open or the only service tab. */
 export function tabShowsName(tab: FilesTab, active: FilesTab, shown: readonly FilesTab[]): boolean {
-  if (tab === "files" || tab === "designs" || tab === "scripts") return true;
+  if (tab === "context" || tab === "files" || tab === "designs" || tab === "scripts") return true;
   if (tab === active) return true;
   // A custom panel shows its name only while it is open: the card is narrow.
   if (tab.startsWith("panel:")) return false;

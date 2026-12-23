@@ -3,7 +3,7 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import { secureHeaders } from "hono/secure-headers";
-import { DESIGN_LIMITS, FILE_STORE_LIMITS, IMAGE_LIMITS, SKILL_LIMITS } from "@mc/shared";
+import { CONTEXT_LIMITS, DESIGN_LIMITS, FILE_STORE_LIMITS, IMAGE_LIMITS, SKILL_LIMITS } from "@mc/shared";
 import { requireUser, type AuthVars } from "./auth.ts";
 import { env } from "./env.ts";
 import { sweepUnsentImages } from "./images.ts";
@@ -11,6 +11,7 @@ import { relay, resetFolderStatus } from "./folders.ts";
 import { MCP_PATH } from "./mcp-relay.ts";
 import { mcpRelay } from "./mcp.ts";
 import { chats, messages } from "./routes/chats.ts";
+import { createContextRoutes } from "./routes/context.ts";
 import { createDesignRoutes } from "./routes/designs.ts";
 import { files } from "./routes/files.ts";
 import { folder } from "./routes/folder.ts";
@@ -38,6 +39,9 @@ const pictureBody = bodyLimit({ maxSize: IMAGE_LIMITS.bytes + 1024, onError: (c)
 const designBody = bodyLimit({ maxSize: DESIGN_LIMITS.chars * 3 + 4096, onError: (c) => c.json({ error: "That design is too large." }, 413) });
 // Storing a shared file sends the file itself as the body.
 const storedFileBody = bodyLimit({ maxSize: FILE_STORE_LIMITS.fileBytes + 1024, onError: (c) => c.json({ error: `That file is over ${FILE_STORE_LIMITS.fileBytes / 1024 / 1024} MB.` }, 413) });
+// Adding a file to a project's context sends the file itself; saving a spec sends its whole text.
+const contextFileBody = bodyLimit({ maxSize: CONTEXT_LIMITS.fileBytes + 1024, onError: (c) => c.json({ error: "That file is over 25 MB." }, 413) });
+const contextTextBody = bodyLimit({ maxSize: CONTEXT_LIMITS.specChars * 6 + 4096, onError: (c) => c.json({ error: "That text is too long." }, 413) });
 // Installing a plugin sends the .zip file itself as the body.
 const pluginBody = bodyLimit({ maxSize: SKILL_LIMITS.zipBytes + 1024, onError: (c) => c.json({ error: "That file is over 1 MB." }, 413) });
 app.use("/api/*", (c, next) =>
@@ -49,7 +53,11 @@ app.use("/api/*", (c, next) =>
       ? designBody(c, next)
       : c.req.method === "PUT" && /^\/api\/projects\/[^/]+\/files\/[^/]+\/object$/.test(c.req.path)
         ? storedFileBody(c, next)
-        : smallBody(c, next),
+        : c.req.method === "POST" && /^\/api\/projects\/[^/]+\/context\/upload$/.test(c.req.path)
+          ? contextFileBody(c, next)
+          : (c.req.method === "PUT" && /^\/api\/projects\/[^/]+\/context\/[^/]+$/.test(c.req.path)) || (c.req.method === "POST" && /^\/api\/projects\/[^/]+\/context\/specs$/.test(c.req.path))
+            ? contextTextBody(c, next)
+            : smallBody(c, next),
 );
 
 app.get("/health", (c) => c.json({ ok: true }));
@@ -67,6 +75,7 @@ app.route("/api/projects", projects);
 app.route("/api/projects", folder);
 app.route("/api/projects", files);
 app.route("/api/projects", createDesignRoutes());
+app.route("/api/projects", createContextRoutes());
 app.route("/api/projects", notes);
 app.route("/api/skills", skills);
 app.route("/api/projects", supabase);

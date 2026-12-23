@@ -546,7 +546,9 @@ export function Menu({
       if (!ref.current?.contains(e.target as Node) && !inFlyout && !inBody) setOpen(false);
     }
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key !== "Escape") return;
+      e.preventDefault(); // this Esc is used up: the panel under the menu stays open
+      setOpen(false);
     }
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);

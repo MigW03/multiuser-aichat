@@ -33,7 +33,7 @@ export function onChanged(callback: () => void): () => void {
 export function useRealtimeLists(userId: string) {
   useEffect(() => {
     const channel = supabase.channel(`lists:${userId}`);
-    for (const table of ["messages", "chats", "projects", "project_members", "chat_members", "project_shares", "project_share_hosts", "project_notes"]) {
+    for (const table of ["messages", "chats", "projects", "project_members", "chat_members", "project_shares", "project_share_hosts", "project_notes", "project_context_files"]) {
       channel.on("postgres_changes", { event: "*", schema: "public", table }, notifyChanged);
     }
     channel.subscribe((status) => status === "SUBSCRIBED" && notifyChanged());
@@ -167,6 +167,8 @@ export type AppContextValue = {
     /** Runs it: the app asks first, then the page opens in the preview beside the chat. */
     run: (path: string) => void;
   };
+  /** The project's context: the file open in the main panel, in place of the chat. One of these, a shared file, the preview or a design shows at a time. */
+  context: { id: string | null; open: (id: string) => void; close: () => void };
   /** Design mode: one of the project's designs (or an older design file in a shared folder) on the canvas beside the chat. */
   design: DesignCtx;
 };

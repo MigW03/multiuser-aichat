@@ -6,7 +6,7 @@ import { useApp } from "../data.tsx";
 import { pushRecent, stepIndex, switcherRows } from "../lib/projectSwitch.ts";
 import { PREF, readPref, writePref } from "../lib/prefs.ts";
 import { navigate } from "../lib/router.ts";
-import { CreateProjectDialog } from "./Dialogs.tsx";
+import { StartProjectDialog } from "./StartProject.tsx";
 import { ProjectTile } from "./Join.tsx";
 import { ICON_SM, STROKE, UnreadBadge } from "./kit.tsx";
 
@@ -211,7 +211,7 @@ export function ProjectSwitcher({ project, projects, variant, onNavigate }: { pr
           document.body,
         )}
 
-      {creating && <CreateProjectDialog onClose={() => setCreating(false)} />}
+      {creating && <StartProjectDialog onClose={() => setCreating(false)} />}
     </>
   );
 }

@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 
 // Hash routes keep reload and shared links working on any static host, and in the desktop shell's app:// origin.
-//   #/                         home (your own chats)
+//   #/                         home (your projects, then your own chats)
+//   #/new                      a private chat not started yet
 //   #/c/<chat>                 a home chat
 //   #/p/<project>[/c/<chat>]   a project and one of its chats (/new: a chat not started yet)
 //   #/p/<project>/settings     the project's settings, in place of the chat
@@ -9,7 +10,7 @@ import { useEffect, useState } from "react";
 //   #/reset                    choose a new password (after the reset email)
 
 export type Route =
-  | { name: "home" }
+  | { name: "home"; draft?: boolean }
   | { name: "homeChat"; chatId: string }
   | { name: "project"; projectId: string; chatId: string | null; draft?: boolean; view?: "settings" }
   | { name: "join"; token: string }
@@ -26,13 +27,14 @@ export function parseRoute(hash: string): Route {
   if ((m = new RegExp(`^/c/(${UUID})/?$`, "i").exec(path))) return { name: "homeChat", chatId: m[1]!.toLowerCase() };
   if ((m = /^\/join\/([0-9a-f]{64})\/?$/i.exec(path))) return { name: "join", token: m[1]!.toLowerCase() };
   if (/^\/reset\/?$/.test(path)) return { name: "reset" };
+  if (/^\/new\/?$/.test(path)) return { name: "home", draft: true };
   return { name: "home" };
 }
 
 export function routeHref(route: Route): string {
   switch (route.name) {
     case "home":
-      return "#/";
+      return route.draft ? "#/new" : "#/";
     case "homeChat":
       return `#/c/${route.chatId}`;
     case "project":

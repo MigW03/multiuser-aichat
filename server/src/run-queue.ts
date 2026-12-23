@@ -30,6 +30,7 @@ import { attachmentInstructions, attachmentTools } from "./attachment-tools.ts";
 import { createAttachments, createLinkBook } from "./attachments.ts";
 import { CONTEXT_TOOL_NAMES, contextInstructions, contextTools, fitSaves, loadPromptContext, marksOutside, type ContextToolUse, type PromptContext } from "./context-tools.ts";
 import { createProjectContext } from "./project-context.ts";
+import { pastChatsFor, pastChatTools } from "./past-chats.ts";
 import { designInstructions, designsOffInstructions, designTools } from "./design-tools.ts";
 import { FOLDER_MAX_STEPS_CODE, FOLDER_MAX_STEPS_EDIT, fitFiles, folderInstructions, folderTools, type FolderUse } from "./folder-tools.ts";
 import { loadProjectRules, projectRulesInstructions } from "./project-rules.ts";
@@ -455,7 +456,7 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
       if (projectId) {
         noting = noteTools(notesFor(db, chatId, projectId, authorId));
         promptContext = await loadPromptContext(projectContext, authorId, projectId);
-        if (promptContext) knowing = { ...contextTools(projectContext, { userId: authorId, projectId }, contextUse, promptContext), ...askTools(projectContext, { userId: authorId, projectId }, cardUse) };
+        if (promptContext) knowing = { ...contextTools(projectContext, { userId: authorId, projectId }, contextUse, promptContext), ...askTools(projectContext, { userId: authorId, projectId }, cardUse), ...pastChatTools(pastChatsFor(db, authorId, projectId), contextUse) };
         // In the Project chat only, and never in a side chat: the AI may open a side chat, or offer one, as the project allows.
         if (chatRow?.is_main === true) {
           const { data: proj } = await db.from("projects").select("ai_side_chats").eq("id", projectId).maybeSingle();
@@ -517,7 +518,7 @@ async function runOnce(db: Admin, chatId: string): Promise<RunDone | false> {
         return { servers: [] } as McpState;
       });
       if (localState.servers.length || remoteState.servers.length) {
-        const reserved = [...Object.keys(folder?.tools ?? {}), ...Object.keys(designing ?? {}), ...Object.keys(attaching?.tools ?? {}), ...Object.keys(noting ?? {}), ...CONTEXT_TOOL_NAMES, ...ASK_TOOL_NAMES, ...Object.keys(skilling ?? {}), "panel_list", "panel_draft", "panel_request_delete"];
+        const reserved = [...Object.keys(folder?.tools ?? {}), ...Object.keys(designing ?? {}), ...Object.keys(attaching?.tools ?? {}), ...Object.keys(noting ?? {}), ...CONTEXT_TOOL_NAMES, "past_chats", ...ASK_TOOL_NAMES, ...Object.keys(skilling ?? {}), "panel_list", "panel_draft", "panel_request_delete"];
         const localTools = localState.servers.length ? mcpTools((req: McpRequest, opts?: McpCallOptions) => mcpRelay.call(authorId, req, opts), localState, { reserved, signal: controller.signal, used: mcpUsed, ...(attaching ? { attach: { book: attachBook, saveFiles: attaching.saveToolFiles } } : {}) }) : {};
         const remoteTools = remoteState.servers.length ? mcpTools((req: McpRequest, opts?: McpCallOptions) => remoteMcp.call(authorId, req, opts), remoteState, { reserved: [...reserved, ...Object.keys(localTools)], signal: controller.signal, used: mcpUsed, ...(attaching ? { attach: { book: attachBook, saveFiles: attaching.saveToolFiles } } : {}) }) : {};
         connected = { tools: { ...localTools, ...remoteTools }, state: { servers: [...localState.servers, ...remoteState.servers] } };

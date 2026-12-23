@@ -1,4 +1,4 @@
-import { CONTEXT_LIMITS, contextUrl, merge3, mergedText, PROJECT_SPEC, redactSecrets, specName, specSummary, isHiddenName, type ContextContent, type ContextKind, type ContextVersionList } from "@mc/shared";
+import { CONTEXT_LIMITS, contextUrl, merge3, mergedText, PROJECT_SPEC, redactSecrets, specLine, specName, isHiddenName, type ContextContent, type ContextKind, type ContextVersionList } from "@mc/shared";
 import { randomUUID } from "node:crypto";
 import { attachmentName } from "./attachments.ts";
 import { containsSecret } from "./file-scan.ts";
@@ -213,7 +213,7 @@ export function createProjectContext(deps: { db?: ContextDb; store?: () => Objec
     if (!clean) throw new ContextError("invalid", "Give the file a name with letters or numbers.");
     const body = checkSpec(text);
     const id = randomUUID();
-    const file = { id, kind: "spec" as const, summary: specSummary(body), body, ai: opts.ai ?? false };
+    const file = { id, kind: "spec" as const, summary: specLine(clean, body), body, ai: opts.ai ?? false };
     await db.add(userId, projectId, { ...file, name: clean });
     return { id, name: clean };
   }
@@ -221,7 +221,7 @@ export function createProjectContext(deps: { db?: ContextDb; store?: () => Objec
   async function saveText(userId: string, row: ContextRow, text: string, base: number, ai: boolean): Promise<number> {
     if (row.kind !== "spec") throw new ContextError("invalid", "Uploaded files and links can't be edited.");
     const body = checkSpec(text);
-    return db.save(userId, row.id, base, body, specSummary(body), ai);
+    return db.save(userId, row.id, base, body, specLine(row.name, body), ai);
   }
 
   return {
@@ -374,7 +374,7 @@ export function createProjectContext(deps: { db?: ContextDb; store?: () => Objec
       if (row.kind !== "spec") throw new ContextError("invalid", "Uploaded files and links can't be edited.");
       const body = await db.body(row.id, version);
       if (body === null) throw new ContextError("not_found", "That version is no longer kept.");
-      return { version: await db.save(userId, row.id, base, body, specSummary(body), false) };
+      return { version: await db.save(userId, row.id, base, body, specLine(row.name, body), false) };
     },
 
     /** An address that downloads an uploaded file for one minute. */

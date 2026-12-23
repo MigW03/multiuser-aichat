@@ -1,4 +1,4 @@
-import { answerPreview, canEditMessage, designChipLabel, designName, findPreviewUrls, IMAGE_ONLY_TEXT, answerOf, isRegenerated, isDesignPath, isLocalProvider, isPlanProvider, isProjectDesignPath, modelName, parseDesignMarker, PROVIDER_BILLING_URLS, PROVIDER_LABELS, previewLabel, splitCards, type ChatMessage, type ChatSummary, type DesignRef } from "@mc/shared";
+import { answerPreview, canEditMessage, designChipLabel, designName, findPreviewUrls, IMAGE_ONLY_TEXT, answerOf, isRegenerated, isDesignPath, isLocalProvider, isPlanProvider, isProjectDesignPath, modelName, parseDesignMarker, PROVIDER_BILLING_URLS, PROVIDER_LABELS, previewLabel, splitCards, type ChatMessage, type ChatSummary, type DesignRef, type ProjectTask } from "@mc/shared";
 import { Code2, Copy, CornerUpLeft, File, FilePen, FileText, Monitor, MoreHorizontal, Pencil, Plug, RotateCcw, Shapes, Sparkles, X } from "lucide-react";
 import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AppContext } from "../data.tsx";
@@ -54,6 +54,8 @@ export type MessageListProps = {
   onSaveEdit: (m: ChatMessage, text: string, regenerate: boolean) => Promise<void>;
   /** Present in project chats: saves a message to the project's Notes. */
   onSaveNote?: (m: ChatMessage) => void;
+  /** This chat's tasks that wait, run or are done. Undefined while loading, and outside projects. */
+  tasks?: ProjectTask[] | undefined;
   /** Sends what someone answered on a card under an answer, as their reply to it. */
   onAnswerCard?: (m: ChatMessage, content: string) => Promise<boolean>;
   onAddKey: () => void;
@@ -581,8 +583,8 @@ function AssistantMessage(props: RowProps) {
             )}
           </div>
         )}
-        {!streaming && !failed && cards.length > 0 && <AnswerCards m={m} cards={cards} messages={props.messages} names={names} {...(props.onAnswerCard ? { onAnswer: (content: string) => props.onAnswerCard!(m, content) } : {})} />}
-        {!streaming && !!m.meta.context?.length && <SavedLines messageId={m.id} saves={m.meta.context} />}
+        {!streaming && !failed && cards.length > 0 && <AnswerCards m={m} cards={cards} messages={props.messages} names={names} tasks={props.tasks} onDraft={props.onDraft} {...(props.onAnswerCard ? { onAnswer: (content: string) => props.onAnswerCard!(m, content) } : {})} />}
+        {!streaming && !!m.meta.context?.length && <SavedLines messageId={m.id} saves={m.meta.context} hasTask={!!props.tasks?.length} />}
         {!streaming && !failed && <PreviewChips text={text} />}
         {!streaming && !failed && <DesignCards m={m} />}
         {!streaming && !failed && <FileChips text={text} except={m} />}

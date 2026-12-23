@@ -9,7 +9,7 @@ import { ContextError, type ProjectContext } from "./project-context.ts";
 export type CardUse = { cards: AnswerCard[]; asked: boolean };
 
 // eslint-disable-next-line no-control-regex
-const line = (s: string, max: number) => s.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff\s]+/g, " ").trim().slice(0, max);
+export const cardLine = (s: string, max: number) => s.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff\s]+/g, " ").trim().slice(0, max);
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 /** Options that only say "something else": the card always has its own field for that. */
@@ -18,8 +18,8 @@ const OTHER = /^(other|others|something else|outro|outra|outros|otro|otra)\b.{0,
 export function cleanQuestions(raw: readonly { question: string; options?: readonly string[] | undefined; many?: boolean | undefined }[]): Question[] {
   return raw
     .map((r) => {
-      const options = [...new Set((r.options ?? []).map((o) => line(o, L.optionChars)).filter((o) => o && !OTHER.test(o)))].slice(0, L.options);
-      return { q: line(r.question, L.questionChars), options: options.length > 1 ? options : [], ...(r.many && options.length > 1 ? { many: true as const } : {}) };
+      const options = [...new Set((r.options ?? []).map((o) => cardLine(o, L.optionChars)).filter((o) => o && !OTHER.test(o)))].slice(0, L.options);
+      return { q: cardLine(r.question, L.questionChars), options: options.length > 1 ? options : [], ...(r.many && options.length > 1 ? { many: true as const } : {}) };
     })
     .filter((q) => q.q)
     .slice(0, L.questions);
@@ -47,7 +47,7 @@ export function askTools(context: ProjectContext, who: { userId: string; project
         if (use.asked) return "Error: this answer already asked. End it now.";
         const clean = cleanQuestions(questions);
         if (!clean.length) return "Error: write at least one question.";
-        use.cards.push({ kind: "questions", title: line(title, L.titleChars) || "A few questions first", questions: clean });
+        use.cards.push({ kind: "questions", title: cardLine(title, L.titleChars) || "A few questions first", questions: clean });
         use.asked = true;
         return "The card is under your answer. Stop here and wait for the answers.";
       },
@@ -70,10 +70,10 @@ export function askTools(context: ProjectContext, who: { userId: string; project
           const at = body.indexOf(words);
           if (at < 0) return "Error: that text is not in the file. Read it with context_read and copy the line exactly.";
           if (body.indexOf(words, at + 1) >= 0) return "Error: that text is there more than once. Give the whole line.";
-          const next = keepMark(words, line(now, L.textChars));
+          const next = keepMark(words, cardLine(now, L.textChars));
           if (same(withoutMark(words), withoutMark(next))) return "Error: both say the same.";
           if (use.cards.some((c) => c.kind === "conflict" && c.id === f.id && c.old === words)) return "That one is already on a card.";
-          use.cards.push({ kind: "conflict", id: f.id, file: f.name, old: words, source: line(source, L.sourceChars), now: next });
+          use.cards.push({ kind: "conflict", id: f.id, file: f.name, old: words, source: cardLine(source, L.sourceChars), now: next });
           return "The card is under your answer. Go on with what does not depend on it. Do not start a design that does.";
         } catch (e) {
           if (e instanceof ContextError) return `Error: ${e.message}`;

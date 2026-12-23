@@ -1,15 +1,16 @@
-import { answersMessage, BEST_GUESS, CARD_LIMITS, withoutMark, type AnswerCard, type ChatMessage, type ConflictCard, type ConflictPick, type QuestionCard } from "@mc/shared";
+import { answersMessage, BEST_GUESS, CARD_LIMITS, withoutMark, type AnswerCard, type ChatMessage, type ConflictCard, type ConflictPick, type ProjectTask, type QuestionCard } from "@mc/shared";
 import { useState, type FormEvent } from "react";
 import { api } from "../api.ts";
 import { notifyChanged, useApp } from "../data.tsx";
 import { Button, TextInput, useToast } from "./kit.tsx";
+import { TaskBriefCard, TaskCheckCard } from "./TaskUi.tsx";
 
 // The cards under an answer (approved board 3): questions before work, and a conflict between Context and something else.
 // Anyone in the chat can answer. What they pick is sent as their own message, so everyone sees it and the AI goes on from it.
 
 type Send = (content: string) => Promise<boolean>;
 
-export function AnswerCards({ m, cards, messages, names, onAnswer }: { m: ChatMessage; cards: AnswerCard[]; messages: readonly ChatMessage[]; names: Map<string, string>; onAnswer?: Send }) {
+export function AnswerCards({ m, cards, messages, names, tasks, onAnswer, onDraft }: { m: ChatMessage; cards: AnswerCard[]; tasks: readonly ProjectTask[] | undefined; messages: readonly ChatMessage[]; names: Map<string, string>; onAnswer?: Send; onDraft?: (m: ChatMessage, text: string) => void }) {
   // A reply to this answer sent from the card (or typed as a reply to it) closes its questions.
   const reply = messages.find((x) => x.role === "user" && x.reply_to === m.id && !x.mentions.length);
   const who = (id: string | null) => names.get(id ?? "") ?? "Someone";
@@ -18,6 +19,10 @@ export function AnswerCards({ m, cards, messages, names, onAnswer }: { m: ChatMe
       {cards.map((card, i) =>
         card.kind === "questions" ? (
           <Questions key={i} card={card} answeredBy={reply ? who(reply.author_id) : null} {...(onAnswer ? { onAnswer } : {})} />
+        ) : card.kind === "task" ? (
+          <TaskBriefCard key={i} m={m} card={card} tasks={tasks} {...(onAnswer ? { onAnswer } : {})} {...(onDraft ? { onDraft } : {})} />
+        ) : card.kind === "check" ? (
+          <TaskCheckCard key={i} card={card} />
         ) : (
           <Conflict key={i} m={m} index={i} card={card} who={who} {...(onAnswer ? { onAnswer } : {})} />
         ),

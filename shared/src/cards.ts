@@ -4,12 +4,18 @@
  * it (from a tool call); a block the model typed itself is taken out, so what a card says is what the server checked.
  */
 
+import { briefText, type TaskBrief, type TaskCheckItem, type TaskMake } from "./tasks.ts";
+
 export type Question = { q: string; options: string[]; many?: true };
 export type QuestionCard = { kind: "questions"; title: string; questions: Question[] };
 export type ConflictPick = "context" | "source" | "other";
 /** `old`: the text as it stands in the spec, once. `now`: what it becomes if the source is right. */
 export type ConflictCard = { kind: "conflict"; id: string; file: string; old: string; source: string; now: string; done?: { pick: ConflictPick; by: string; text?: string } };
-export type AnswerCard = QuestionCard | ConflictCard;
+/** A task's brief as the AI wrote it. Whether it still waits, runs or is done is in the task itself (`id`). */
+export type TaskCard = { kind: "task"; id: string; title: string; brief: TaskBrief; make: TaskMake };
+/** What the AI found when it checked its work against the task. */
+export type CheckCard = { kind: "check"; id: string; title: string; items: TaskCheckItem[]; rules?: string };
+export type AnswerCard = QuestionCard | ConflictCard | TaskCard | CheckCard;
 
 export const CARD_LIMITS = { questions: 5, options: 5, questionChars: 200, optionChars: 80, titleChars: 100, sourceChars: 60, textChars: 600, conflicts: 3 } as const;
 
@@ -31,6 +37,14 @@ function parse(line: string): AnswerCard | null {
     return ok ? (v as unknown as QuestionCard) : null;
   }
   if (v.kind === "conflict") return [v.id, v.file, v.old, v.source, v.now].every(isStr) ? (v as unknown as ConflictCard) : null;
+  const items = (list: unknown) => Array.isArray(list) && list.every((d: unknown) => isStr((d as TaskCheckItem)?.t));
+  const lines = (list: unknown, ok: (x: unknown) => boolean) => list === undefined || (Array.isArray(list) && list.every(ok));
+  if (v.kind === "task") {
+    const b = v.brief as TaskBrief | undefined;
+    const ok = isStr(v.id) && isStr(v.title) && (v.make === "canvas" || v.make === "code") && isStr(b?.scope) && items(b.done) && lines(b.guesses, isStr) && lines(b.rules, (r) => isStr((r as { f?: unknown })?.f) && isStr((r as { t?: unknown }).t));
+    return ok ? (v as unknown as TaskCard) : null;
+  }
+  if (v.kind === "check") return isStr(v.id) && isStr(v.title) && items(v.items) ? (v as unknown as CheckCard) : null;
   return null;
 }
 
@@ -46,11 +60,14 @@ export function splitCards(content: string): { text: string; cards: AnswerCard[]
   return { text: text.trimEnd(), cards };
 }
 
+/** What an answer says when the model wrote no words beside its card. */
+const LEADS: Record<AnswerCard["kind"], string> = { questions: "A few questions first.", conflict: "Something does not match.", task: "Here is the task. Start it when it looks right.", check: "I checked my work." };
+
 /** The answer as it is saved: any block the model typed is dropped, and the real cards follow the words. */
 export function withCards(text: string, cards: readonly AnswerCard[]): string {
   const words = splitCards(text).text;
   if (cards.length === 0) return words;
-  const lead = words.trim() ? words : cards.some((c) => c.kind === "conflict") ? "Something does not match." : "A few questions first.";
+  const lead = words.trim() ? words : LEADS[cards[cards.length - 1]!.kind];
   // JSON.stringify puts no line break in, so nothing inside a card can end its block.
   return [lead, ...cards.map((c) => `${FENCE}\n${JSON.stringify(c)}\n\`\`\``)].join("\n\n");
 }
@@ -58,6 +75,8 @@ export function withCards(text: string, cards: readonly AnswerCard[]): string {
 /** A card in plain words: for the AI's view of the chat, copying, and notes. */
 export function cardText(card: AnswerCard): string {
   if (card.kind === "questions") return `${card.title}\n${card.questions.map((q, i) => `${i + 1}. ${q.q}${q.options.length ? ` (${q.options.join(" / ")})` : ""}`).join("\n")}`;
+  if (card.kind === "task") return `Task: ${card.title}\n${briefText(card.brief)}`;
+  if (card.kind === "check") return `Checked against the task "${card.title}"\n${card.items.map((d) => `${d.ok ? "[x]" : "[ ]"} ${d.t}${d.note ? `: ${d.note}` : ""}`).join("\n")}${card.rules ? `\nProject rules: ${card.rules}` : ""}`;
   const end = !card.done
     ? "Nobody has picked yet."
     : card.done.pick === "context"

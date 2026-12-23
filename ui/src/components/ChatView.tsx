@@ -2,7 +2,7 @@ import { CONTEXT_LIMITS, lastEditableOf, DEFAULT_CHAT_TITLE, DEFAULT_REASONING, 
 import { ChevronLeft, FoldVertical, Link2, Monitor, MoreHorizontal, PanelLeftOpen, Pencil, Pin, PinOff, Shapes, Sparkles, Trash2, UserPlus, Users } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api.ts";
-import { fetchChatPeople, notifyChanged, useApp, useLive } from "../data.tsx";
+import { fetchChatPeople, fetchTasks, notifyChanged, useApp, useLive } from "../data.tsx";
 import { copyText, setPinned } from "../lib/actions.ts";
 import { setChatSender } from "../lib/designBus.ts";
 import { setDraftTarget } from "../lib/drafts.ts";
@@ -17,6 +17,7 @@ import { EmptyChat } from "./EmptyStates.tsx";
 import { RightPanelToggle } from "./FolderUi.tsx";
 import { MessageList, OPTIMISTIC_SEQ } from "./Messages.tsx";
 import { SIDE_STATUS_LABEL } from "../lib/sideChat.ts";
+import { TaskChip } from "./TaskUi.tsx";
 import { StatusDot } from "./SideChatCard.tsx";
 import { noteTitleFrom } from "./NotesUi.tsx";
 import { PanelDraftCards } from "./PanelDraftCards.tsx";
@@ -55,6 +56,8 @@ export function ChatView({ chat, project, chats, projects, projectPeople, projec
   const thinking = useModelReasoning(choice);
   const toast = useToast();
   const room = useChatRoom(chat.id, me.id);
+  const projectTasks = useLive(() => (project ? fetchTasks(project.id) : Promise.resolve(undefined)), [project?.id]);
+  const tasks = useMemo(() => projectTasks.data?.filter((t) => t.chat_id === chat.id), [projectTasks.data, chat.id]);
   const homePeople = useLive(() => (project ? Promise.resolve([] as Person[]) : fetchChatPeople(chat.id)), [chat.id, project?.id]);
   const people: Person[] = project ? (projectPeople ?? []) : (homePeople.data ?? [{ id: me.id, display_name: me.display_name, avatar_url: me.avatar_url }]);
   // The skills "/" can list: the person's own, and the project's in a project chat.
@@ -297,7 +300,7 @@ export function ChatView({ chat, project, chats, projects, projectPeople, projec
 
   return (
     <section className="chat-card" aria-label={chat.title}>
-      <header className="chat-header">
+      <header className={`chat-header ${design.path ? "tight" : ""}`}>
         {leftCollapsed && (
           <IconButton label="Show chats" shortcut={PANEL_SHORTCUT} onClick={onShowLeft}>
             <PanelLeftOpen size={ICON} strokeWidth={STROKE} />
@@ -306,7 +309,7 @@ export function ChatView({ chat, project, chats, projects, projectPeople, projec
         {leftCollapsed && project && <ProjectSwitcher project={project} projects={projects} variant="header" />}
         {project && !isMain && (
           <Button size="sm" variant="ghost" onClick={() => navigate({ name: "project", projectId: project.id, chatId: null })} title="Back to the project chat">
-            <ChevronLeft size={ICON_SM} strokeWidth={STROKE} aria-hidden /> Project chat
+            <ChevronLeft size={ICON_SM} strokeWidth={STROKE} aria-hidden /> <span className="tight-label">Project chat</span>
           </Button>
         )}
         <div className="chat-title">
@@ -316,6 +319,7 @@ export function ChatView({ chat, project, chats, projects, projectPeople, projec
               · {people.length} {people.length === 1 ? "person" : "people"}
             </span>
           )}
+          {tasks && <TaskChip key={chat.id} tasks={tasks} onSend={(content) => send({ content, mentions: [], replyTo: null, quote: null, pictures: [] }, true)} />}
           {chat.parent_chat_id && chat.side_status && (
             <span className="side-status small muted">
               <StatusDot status={chat.side_status} /> {SIDE_STATUS_LABEL[chat.side_status]}
@@ -343,7 +347,7 @@ export function ChatView({ chat, project, chats, projects, projectPeople, projec
         )}
         {project && design.available && (
           <button type="button" className={`btn sm ${design.path ? "active" : ""}`} aria-pressed={!!design.path} onClick={() => (design.path ? design.close() : design.pick())} title="Designs (⌘K)">
-            <Shapes size={ICON_SM} strokeWidth={STROKE} aria-hidden /> Design
+            <Shapes size={ICON_SM} strokeWidth={STROKE} aria-hidden /> <span className="tight-label">Design</span>
           </button>
         )}
         {preview.available && (
@@ -352,7 +356,7 @@ export function ChatView({ chat, project, chats, projects, projectPeople, projec
           </button>
         )}
         <button type="button" className="btn sm" onClick={() => setDialog("summarize")} disabled={doneCount < 2}>
-          <Sparkles size={ICON_SM} strokeWidth={STROKE} aria-hidden /> Summarize
+          <Sparkles size={ICON_SM} strokeWidth={STROKE} aria-hidden /> <span className="tight-label">Summarize</span>
         </button>
         <Menu
           label="Chat options"
@@ -384,6 +388,7 @@ export function ChatView({ chat, project, chats, projects, projectPeople, projec
         onCancelEdit={() => setEditId(null)}
         onSaveEdit={saveEdit}
         {...(project ? { onSaveNote: (m: ChatMessage) => void saveNote(m) } : {})}
+        tasks={tasks}
         onAnswerCard={(m, content) => send({ content, mentions: [], replyTo: m.id, quote: null, pictures: [] }, true)}
         onAddKey={openAddKey}
         onUpdateKey={() => openSettings("key")}

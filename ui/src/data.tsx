@@ -1,4 +1,4 @@
-import type { AiSideChatMode, ChatSummary, DesignRef, ModelChoice, Person, ProjectMember, ProjectSummary, ProviderId, Reasoning } from "@mc/shared";
+import type { AiSideChatMode, ChatSummary, DesignRef, ModelChoice, Person, ProjectMember, ProjectSummary, ProjectTask, ProviderId, Reasoning } from "@mc/shared";
 import { AI_SIDE_CHAT_MODES, isProvider, isReasoning } from "@mc/shared";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type DependencyList } from "react";
 import { supabase } from "./supabase.ts";
@@ -33,7 +33,7 @@ export function onChanged(callback: () => void): () => void {
 export function useRealtimeLists(userId: string) {
   useEffect(() => {
     const channel = supabase.channel(`lists:${userId}`);
-    for (const table of ["messages", "chats", "projects", "project_members", "chat_members", "project_shares", "project_share_hosts", "project_notes", "project_context_files"]) {
+    for (const table of ["messages", "chats", "projects", "project_members", "chat_members", "project_shares", "project_share_hosts", "project_notes", "project_context_files", "project_tasks"]) {
       channel.on("postgres_changes", { event: "*", schema: "public", table }, notifyChanged);
     }
     channel.subscribe((status) => status === "SUBSCRIBED" && notifyChanged());
@@ -107,6 +107,13 @@ export async function fetchProjectMembers(projectId: string): Promise<ProjectMem
     "the people in this project",
   );
   return rows.filter((r) => r.profiles).map((r) => ({ id: r.user_id, display_name: r.profiles!.display_name, email: r.profiles!.email, avatar_url: r.profiles!.avatar_url, role: r.role, joined_at: r.joined_at }));
+}
+
+/** The project's tasks that wait, run or are done, the last changed first. */
+export async function fetchTasks(projectId: string): Promise<ProjectTask[]> {
+  const { data, error } = await supabase.from("project_tasks").select("id, chat_id, title, brief, make_in, state, created_at").eq("project_id", projectId).in("state", ["draft", "active", "done"]).order("updated_at", { ascending: false }).limit(300);
+  if (error) throw new Error("Could not load the tasks.");
+  return (data ?? []) as ProjectTask[];
 }
 
 export async function fetchChatPeople(chatId: string): Promise<(Person & { joined_at: string })[]> {

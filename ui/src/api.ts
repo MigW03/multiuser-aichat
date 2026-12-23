@@ -13,6 +13,7 @@ import type {
   ChatGptPollResponse,
   ContextContent,
   ConflictPick,
+  TaskMake,
   ContextKind,
   ContextVersionList,
   ChatGptStartResponse,
@@ -193,7 +194,10 @@ export const api = {
   /** Takes back what the AI saved to one file in one answer. */
   /** Picks a side of a conflict card; the server updates Context when the source or other words win. */
   pickConflict: (messageId: string, body: { card: number; pick: ConflictPick; text?: string }) => call<{ ok: true }>("POST", `/api/messages/${messageId}/pick`, body),
-  undoContext: (messageId: string, file: string) => call<{ ok: true }>("POST", `/api/messages/${messageId}/undo-context`, { file }),
+  /** Takes back what an answer saved to one Context file. With `toTask` it moves to the chat's task. */
+  undoContext: (messageId: string, file: string, toTask = false) => call<{ ok: true }>("POST", `/api/messages/${messageId}/undo-context`, { file, ...(toTask ? { task: true } : {}) }),
+  startTask: (id: string, make: TaskMake) => call<{ ok: true }>("POST", `/api/tasks/${id}/start`, { make }),
+  closeTask: (id: string) => call<{ ok: true }>("POST", `/api/tasks/${id}/close`),
   contextPicture: (projectId: string, id: string) => getFile(`/api/projects/${projectId}/context/${id}/picture`),
 
   /** The project's designs (they belong to the project; the server keeps them). */

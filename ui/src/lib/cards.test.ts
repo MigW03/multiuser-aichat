@@ -1,4 +1,4 @@
-import { answerPreview, answersMessage, cardText, keepMark, plainCards, splitCards, withCards, withoutCards, type ConflictCard, type QuestionCard } from "@mc/shared";
+import { currentTask, taskLine, type ProjectTask, type TaskCard, answerPreview, answersMessage, cardText, keepMark, plainCards, splitCards, withCards, withoutCards, type ConflictCard, type QuestionCard } from "@mc/shared";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -44,4 +44,19 @@ test("a long answer full of line breaks is split quickly", () => {
   const start = performance.now();
   splitCards(withCards(t, [ask]));
   assert.ok(performance.now() - start < 500);
+});
+test("a task's card survives, and reads as words", () => {
+  const card: TaskCard = { kind: "task", id: "t", title: "Guest checkout", make: "canvas", brief: { scope: "Cart, pay", out: "coupons", done: [{ t: "Cart exists" }], guesses: ["Cost in cart"] } };
+  assert.deepEqual(splitCards(withCards("", [card])), { text: "Here is the task. Start it when it looks right.", cards: [card] });
+  assert.match(cardText(card), /Task: Guest checkout\nMakes: Cart, pay\nNot in this task: coupons\nThis task is done when:\n1\. Cart exists/);
+  assert.match(cardText({ kind: "check", id: "t", title: "x", items: [{ t: "A", ok: true }, { t: "B", ok: false, note: "text" }] }), /\[x\] A\n\[ \] B: text/);
+  assert.deepEqual(splitCards('```nido-card\n{"kind":"task","id":"t","title":"x","make":"canvas","brief":{}}\n```').cards, []);
+});
+test("the task a chat is on, and its line", () => {
+  const t = (id: string, state: ProjectTask["state"], at: string): ProjectTask => ({ id, state, created_at: at, chat_id: "c", title: id, make_in: "canvas", brief: { scope: "", done: [{ t: "a", ok: true }, { t: "b" }] } });
+  assert.equal(currentTask([t("a", "done", "1"), t("b", "active", "2"), t("c", "draft", "3")])?.id, "b");
+  assert.equal(currentTask([t("a", "done", "1"), t("c", "draft", "3")])?.id, "c");
+  assert.equal(currentTask([t("a", "closed", "1")]), null);
+  assert.equal(taskLine(t("a", "active", "1")), "Task · 1 of 2 done");
+  assert.equal(taskLine(t("a", "draft", "1")), "Task · waiting for Start");
 });

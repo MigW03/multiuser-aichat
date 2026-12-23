@@ -1,11 +1,11 @@
-import { canManagePeople, DEFAULT_CHAT_TITLE, LIMITS, ROLE_LABELS, type ChatSummary, type ProjectMember, type ProjectSummary, withoutCards } from "@mc/shared";
+import { canManagePeople, DEFAULT_CHAT_TITLE, LIMITS, ROLE_LABELS, type ChatSummary, type ProjectMember, type ProjectSummary, type ProjectTask, currentTask, taskLine, withoutCards } from "@mc/shared";
 import { ChevronLeft, ChevronRight, Download, Eraser, KeyRound, Link2, LogOut, MessageSquarePlus, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plug, Plus, Search, Settings, Trash2, Users, X } from "lucide-react";
 import { closestCenter, DndContext, MouseSensor, TouchSensor, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { arrayMove, SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api.ts";
 import { APP_NAME } from "../config.ts";
-import { notifyChanged, useApp } from "../data.tsx";
+import { fetchTasks, notifyChanged, useApp, useLive } from "../data.tsx";
 import { setPinned } from "../lib/actions.ts";
 import { chatSections } from "../lib/mainChat.ts";
 import { navigate, openProjectSettings } from "../lib/router.ts";
@@ -45,6 +45,8 @@ type Props = {
 type RowDialog = { kind: "rename" | "delete"; chat: ChatSummary } | null;
 
 export function LeftPanel({ project, projects, chats, members, online, activeChatId, onCollapse, onNavigate }: Props) {
+  const tasks = useLive(() => (project ? fetchTasks(project.id) : Promise.resolve(undefined)), [project?.id]);
+  const taskOf = (chatId: string) => currentTask(tasks.data?.filter((t) => t.chat_id === chatId) ?? []);
   const { me, openInvite } = useApp();
   const [query, setQuery] = useState("");
   const [rowDialog, setRowDialog] = useState<RowDialog>(null);
@@ -174,7 +176,7 @@ export function LeftPanel({ project, projects, chats, members, online, activeCha
           <section>
             <SectionLabel>Project chat</SectionLabel>
             <ul className="rows">
-              <ChatRow chat={mainChat} active={mainChat.id === activeChatId} meId={me.id} onOpen={() => openChat(mainChat)} />
+              <ChatRow task={taskOf(mainChat.id)} chat={mainChat} active={mainChat.id === activeChatId} meId={me.id} onOpen={() => openChat(mainChat)} />
             </ul>
           </section>
         )}
@@ -186,7 +188,7 @@ export function LeftPanel({ project, projects, chats, members, online, activeCha
           ) : (
             <ul className="rows">
               {sideChats.map((c) => (
-                <ChatRow key={c.id} chat={c} active={c.id === activeChatId} meId={me.id} onOpen={() => openChat(c)} onRename={() => setRowDialog({ kind: "rename", chat: c })} onDelete={() => setRowDialog({ kind: "delete", chat: c })} canDelete={c.created_by === me.id || canManagePeople(project?.my_role)} />
+                <ChatRow key={c.id} task={taskOf(c.id)} chat={c} active={c.id === activeChatId} meId={me.id} onOpen={() => openChat(c)} onRename={() => setRowDialog({ kind: "rename", chat: c })} onDelete={() => setRowDialog({ kind: "delete", chat: c })} canDelete={c.created_by === me.id || canManagePeople(project?.my_role)} />
               ))}
             </ul>
           )}
@@ -373,7 +375,7 @@ function useMessageSearch(query: string, projectId: string | null) {
 }
 
 /** The project chat has no menu: it can't be pinned, renamed or deleted, so it needs no rename or delete handlers. */
-function ChatRow({ chat, active, meId, canDelete = false, onOpen, onRename, onDelete }: { chat: ChatSummary; active: boolean; meId: string; canDelete?: boolean; onOpen: () => void; onRename?: () => void; onDelete?: () => void }) {
+function ChatRow({ chat, task, active, meId, canDelete = false, onOpen, onRename, onDelete }: { chat: ChatSummary; task: ProjectTask | null; active: boolean; meId: string; canDelete?: boolean; onOpen: () => void; onRename?: () => void; onDelete?: () => void }) {
   const unread = chat.unread_people + chat.unread_ai;
   const prefix = chat.preview_role === "assistant" ? "AI: " : chat.preview_author === meId && chat.member_count !== 1 ? "You: " : "";
   const shared = chat.member_count > 1;
@@ -388,7 +390,7 @@ function ChatRow({ chat, active, meId, canDelete = false, onOpen, onRename, onDe
             {shared && <Users size={12} strokeWidth={STROKE} className="group-mark" aria-label="Shared chat" />}
             {chat.title}
           </span>
-          <span className="small muted truncate block">{chat.preview ? `${prefix}${previewText(chat.preview)}` : "No messages yet"}</span>
+          <span className="small muted truncate block">{task && task.state !== "done" ? taskLine(task) : chat.preview ? `${prefix}${previewText(chat.preview)}` : "No messages yet"}</span>
         </span>
         <span className="row-meta">
           <span className="small muted">{listTime(chat.last_message_at)}</span>

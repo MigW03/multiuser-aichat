@@ -22,21 +22,6 @@ export const CONTEXT_LIMITS = {
 /** The spec every project starts from, and the one the AI always reads. */
 export const PROJECT_SPEC = "project.md";
 
-export const PROJECT_SPEC_TEMPLATE = `# Project
-
-## Goal
-
-
-## Who it is for
-
-
-## In and out
-
-
-## Open questions
-
-`;
-
 /** One line of the list, as members read it from the database. */
 export type ContextFile = {
   id: string;

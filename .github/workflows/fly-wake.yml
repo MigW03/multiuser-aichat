@@ -1,4 +1,5 @@
-# Manual start/stop button for the Fly machine (Actions tab > fly-wake > Run workflow).
+# Manual start, stop and deploy buttons for the Fly machine (Actions tab > fly-wake > Run workflow).
+# deploy puts the branch it runs from (main or dev) on the one live server, which restarts. Migrations go first, by hand.
 # The nightly schedule is two cron-job.org jobs that call the Fly Machines API; see "Night shutdown" in the README.
 name: fly-wake
 
@@ -8,7 +9,7 @@ on:
       action:
         description: Run by hand
         type: choice
-        options: [start, stop]
+        options: [start, stop, deploy]
         required: true
 
 permissions: {}
@@ -17,6 +18,7 @@ concurrency: fly-wake
 
 jobs:
   toggle:
+    if: inputs.action != 'deploy'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -38,3 +40,24 @@ jobs:
             # Only `stop` takes --wait-timeout; `start` waits for the machine by itself.
             if [ "$ACTION" = stop ]; then flyctl machine stop "$id" --app "$app" --wait-timeout 60s; else flyctl machine start "$id" --app "$app"; fi
           done
+
+  deploy:
+    if: inputs.action == 'deploy' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: superfly/flyctl-actions/setup-flyctl@fc53c09e1bc3be6f54706524e3b82c4f462f77be # 1.5
+      - run: flyctl deploy --ha=false --remote-only
+      - name: Start the machine and check it answers
+        run: |
+          set -euo pipefail
+          app=$(sed -n 's/^app = "\([^"]*\)".*/\1/p' fly.toml)
+          # auto_start is off, so a machine that was stopped comes back stopped.
+          flyctl machine list --app "$app" --json | jq -r '.[] | select(.state != "started") | .id' | while read -r id; do flyctl machine start "$id" --app "$app" </dev/null; done
+          curl --fail --silent --show-error --retry 10 --retry-delay 5 --retry-all-errors "https://$app.fly.dev/health"
+          flyctl releases --app "$app" | head -3

@@ -179,7 +179,6 @@ export const api = {
   deleteNote: (projectId: string, noteId: string) => call<{ ok: true }>("DELETE", `/api/projects/${projectId}/notes/${noteId}`),
 
   /** The project's context: its spec files (.md) and sources (uploads and links). The list itself is read live from the database. */
-  contextAddSpec: (projectId: string, body: { name: string; body: string; unique?: boolean }) => call<{ id: string; name: string }>("POST", `/api/projects/${projectId}/context/specs`, body),
   contextAddLink: (projectId: string, body: { url: string; name?: string }) => call<{ id: string; name: string }>("POST", `/api/projects/${projectId}/context/links`, body),
   contextUpload: (projectId: string, file: File) => sendFile<{ id: string; name: string; kind: ContextKind }>(`/api/projects/${projectId}/context/upload?${new URLSearchParams({ name: file.name })}`, file),
   contextRead: (projectId: string, id: string, version?: number) => call<ContextContent>("GET", `/api/projects/${projectId}/context/${id}${version ? `?version=${version}` : ""}`),

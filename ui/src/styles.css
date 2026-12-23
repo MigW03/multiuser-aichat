@@ -1342,7 +1342,6 @@ button.tool-chip:hover { background: var(--t20); }
 .context-saves { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; padding: 0 2px; overflow-wrap: anywhere; }
 .context-link { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; text-decoration: underline; text-underline-offset: 2px; }
 .context-link:hover { color: var(--p-text); }
-.context-save-text { height: auto; padding: 8px 10px; resize: vertical; }
 .context-merge { flex: 1; min-height: 0; overflow-y: auto; width: 100%; max-width: var(--message-column); margin: 0 auto; padding: 20px 22px; }
 .context-merge pre { margin: 0; font: 13.5px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .context-clash { margin: 8px 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }

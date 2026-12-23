@@ -1,4 +1,4 @@
-import { CONTEXT_LIMITS, contextUrl, merge3, mergedText, redactSecrets, specName, specSummary, isHiddenName, type ContextContent, type ContextKind, type ContextVersionList } from "@mc/shared";
+import { CONTEXT_LIMITS, contextUrl, merge3, mergedText, PROJECT_SPEC, redactSecrets, specName, specSummary, isHiddenName, type ContextContent, type ContextKind, type ContextVersionList } from "@mc/shared";
 import { randomUUID } from "node:crypto";
 import { attachmentName } from "./attachments.ts";
 import { containsSecret } from "./file-scan.ts";
@@ -196,9 +196,8 @@ export function createProjectContext(deps: { db?: ContextDb; store?: () => Objec
   async function addNamed(userId: string, projectId: string, name: string, file: Omit<ContextAdd, "name">): Promise<string> {
     const dot = name.lastIndexOf(".");
     const [base, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
-    const join = file.kind === "spec" ? "-" : " ";
     for (let n = 1; ; n++) {
-      const candidate = n === 1 ? name : `${base.slice(0, CONTEXT_LIMITS.sourceNameChars - ext.length - 4)}${join}${n}${ext}`;
+      const candidate = n === 1 ? name : `${base.slice(0, CONTEXT_LIMITS.sourceNameChars - ext.length - 4)} ${n}${ext}`;
       try {
         await db.add(userId, projectId, { ...file, name: candidate });
         return candidate;
@@ -208,14 +207,13 @@ export function createProjectContext(deps: { db?: ContextDb; store?: () => Objec
     }
   }
 
-  async function addSpec(userId: string, projectId: string, name: string, text: string, opts: { unique?: boolean; ai?: boolean } = {}): Promise<{ id: string; name: string }> {
+  async function addSpec(userId: string, projectId: string, name: string, text: string, opts: { ai?: boolean } = {}): Promise<{ id: string; name: string }> {
     await member(userId, projectId);
     const clean = specName(name);
     if (!clean) throw new ContextError("invalid", "Give the file a name with letters or numbers.");
     const body = checkSpec(text);
     const id = randomUUID();
     const file = { id, kind: "spec" as const, summary: specSummary(body), body, ai: opts.ai ?? false };
-    if (opts.unique) return { id, name: await addNamed(userId, projectId, clean, file) };
     await db.add(userId, projectId, { ...file, name: clean });
     return { id, name: clean };
   }
@@ -292,16 +290,15 @@ export function createProjectContext(deps: { db?: ContextDb; store?: () => Objec
       return { id, name: await addNamed(userId, projectId, label, { id, kind: "link", summary: label === host ? "" : host.slice(0, CONTEXT_LIMITS.summaryChars), body: "", url, ai: false }) };
     },
 
-    /** An uploaded file. A Markdown file becomes a spec, which people and the AI can edit; anything else is a source. */
+    /** An uploaded file, always a source: the AI reads it, nobody edits it. The name project.md is left for the spec. */
     async upload(userId: string, projectId: string, rawName: string, bytes: Uint8Array): Promise<{ id: string; name: string; kind: ContextKind }> {
       await member(userId, projectId);
-      const name = attachmentName(rawName);
+      const plain = attachmentName(rawName);
+      const name = specName(plain) === PROJECT_SPEC ? `uploaded ${plain}` : plain;
       if (bytes.byteLength === 0) throw new ContextError("empty", "That file is empty.");
       if (bytes.byteLength > CONTEXT_LIMITS.fileBytes) throw new ContextError("too_large", "That file is over 25 MB.");
       if (isHiddenName(rawName.split(/[\\/]/).pop() ?? "", false) || containsSecret(bytes)) throw new ContextError("secrets", "This file looks like it holds a key, token or password, so it was not added. Everyone in the project and the AI can read Context.");
       const text = await extract(name, bytes);
-      if (/\.(md|markdown)$/i.test(name) && text !== null && text.length <= CONTEXT_LIMITS.specChars) return { ...(await addSpec(userId, projectId, name, text, { unique: true })), kind: "spec" };
-
       const id = randomUUID();
       const key = keyOf(projectId, id);
       const s = store();
@@ -309,7 +306,7 @@ export function createProjectContext(deps: { db?: ContextDb; store?: () => Objec
       if (!used || used.bytes + bytes.byteLength > CONTEXT_LIMITS.projectBytes) throw new ContextError("full", "This project's Context holds 1 GB of files already. Delete some first.");
       await s.put(key, bytes, { by: userId });
       try {
-        const first = text ? (text.split("\n").find((l) => l.trim() && !/^\[Page \d+\]$/.test(l)) ?? "") : "";
+        const first = text ? (text.split("\n").find((l) => l.trim() && !/^\[Page \d+\]$/.test(l)) ?? "").replace(/^#{1,6}\s+/, "") : "";
         return { id, kind: "file", name: await addNamed(userId, projectId, name, { id, kind: "file", summary: oneLine(first), body: text ?? "", bytes: bytes.byteLength, readable: text !== null, key, ai: false }) };
       } catch (e) {
         void s.remove(key).catch(() => console.error("[context] could not remove an object that was not added"));

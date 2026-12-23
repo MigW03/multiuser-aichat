@@ -13,6 +13,8 @@ primary_region = "gru"          # São Paulo
   PORT = "8080"
   HOST = "0.0.0.0"
   TRUST_PROXY = "1"             # Fly's proxy sets X-Forwarded-For, so rate limits see the real client
+  # The web app built from the dev branch, for testing before main.
+  EXTRA_ALLOWED_ORIGINS = "https://multiuser-aichat-git-dev-migw03s-projects.vercel.app"
   # Secrets (set with `fly secrets set`, see README): SUPABASE_URL, SUPABASE_SECRET_KEY, KEY_ENCRYPTION_SECRET,
   # ALLOWED_ORIGINS, APP_URL, and optionally RESEND_API_KEY + MAIL_FROM.
 

@@ -2,6 +2,6 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "vite",
   "installCommand": "ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci",
-  "buildCommand": "npm run build -w web",
+  "buildCommand": "sh web/vercel-build.sh",
   "outputDirectory": "web/dist"
 }

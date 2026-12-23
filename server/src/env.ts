@@ -17,7 +17,8 @@ function required(...names: string[]): string {
   throw new Error(`Missing environment variable ${names[0]}`);
 }
 
-const allowedOrigins = (process.env.ALLOWED_ORIGINS ?? "http://localhost:5173,app://desktop")
+// EXTRA_ALLOWED_ORIGINS is not a secret: fly.toml holds it, so an address for testing can be added in a pull request.
+const allowedOrigins = `${process.env.ALLOWED_ORIGINS ?? "http://localhost:5173,app://desktop"},${process.env.EXTRA_ALLOWED_ORIGINS ?? ""}`
   .split(",")
   .map((o) => o.trim())
   .filter(Boolean);
